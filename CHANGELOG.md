@@ -1,5 +1,9 @@
 # Changelog
 
+## A platform administrator's refused write is a clear 403
+
+Since V17 a platform administrator's database role cannot write STIR data, which surfaced as a 500 "service unavailable". `DatabasePrivilegeErrors` answers a write refused for lack of privilege (SQLSTATE 42501) with 403: `PLATFORM_ADMIN_NOT_PARTICIPANT: ...` for a platform superuser, a plain refusal for anyone else, and logs it. Only the exception types such a refusal arrives as are handled, so other data-access handlers keep theirs.
+
 ## Agreement cases
 
 Reviewing an unfulfilled obligation without judging the person (`stir-doc/AGREEMENT_CASES.md`). V24 adds a STIR-owned reviewer roster set by community authority (registered in osTRIS as the community resolution authority), cases opened by the party an obligation is owed to, append-only evidence with an optional reviewers-only visibility, an append-only timeline, and three separate decision types - finding about the effect, attribution of conduct, sanction (a warning only) - each with its own appeal window and an appeal decided by a reviewer other than its author. Containment pauses an Agreement's execution and amendments, never a person. A final finding can order a full reversal of the community-unit exchange: an adjudicated osTRIS `REVERSAL` on a `FINAL_DISPUTE_RESOLUTION` basis, signed by the reviewers' own keys. Nothing is automatic. `GET /obligations` adds `cases`, `corrections` and `containment`; `GET /api/stir/instance` reports `agreementCasesVersion: 1`; notifications `CASE_OPENED` and `CASE_UPDATED`. Requires the osTRIS resolution surface (`claude/dispute-resolution-contract`).
