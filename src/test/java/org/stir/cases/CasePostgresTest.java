@@ -143,6 +143,9 @@ class CasePostgresTest {
 
     @Test void reviewersAreNamedByCommunityAuthorityAndRegisteredAsTheOsTrisAuthority() {
         assertFalse(review.view(ownerUser).configured());
+        // The screen offers the change only to whoever configure() would accept.
+        assertFalse(review.view(ownerUser).youMayConfigure());
+        assertTrue(review.view(adminUser).youMayConfigure());
         assertThrows(AccessDeniedException.class, () -> review.configure(superuser, new CaseReviewService.ConfigureRequest(List.of(r1, r2), 1, 48)));
         assertThrows(AccessDeniedException.class, () -> review.configure(ownerUser, new CaseReviewService.ConfigureRequest(List.of(r1, r2), 1, 48)));
         assertEquals(400, status(assertThrows(ResponseStatusException.class, () -> review.configure(adminUser, new CaseReviewService.ConfigureRequest(List.of(r1), 1, 48)))));
