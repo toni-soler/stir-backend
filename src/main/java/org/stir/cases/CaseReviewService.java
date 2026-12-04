@@ -52,11 +52,22 @@ public class CaseReviewService {
             (rs, i) -> new Reviewer(rs.getObject(1, UUID.class), rs.getString(2), rs.getTimestamp(3).toInstant()), tenant);
         var settings = jdbc.queryForList("select appeal_window_hours, authority_threshold, ostris_authority_id, ostris_authority_version, updated_at "
             + "from stir.case_review_settings where tenant_id=?", tenant);
-        if (settings.isEmpty()) return new ReviewView(false, reviewers, null, null, null, null, null, isReviewer(jdbc, tenant, viewer));
+        boolean youMayConfigure = mayConfigure(user);
+        if (settings.isEmpty()) return new ReviewView(false, reviewers, null, null, null, null, null, isReviewer(jdbc, tenant, viewer), youMayConfigure);
         var s = settings.getFirst();
         return new ReviewView(reviewers.size() >= MIN_REVIEWERS, reviewers, (Integer) s.get("appeal_window_hours"), (Integer) s.get("authority_threshold"),
             (UUID) s.get("ostris_authority_id"), (Integer) s.get("ostris_authority_version"), ((Timestamp) s.get("updated_at")).toInstant(),
-            isReviewer(jdbc, tenant, viewer));
+            isReviewer(jdbc, tenant, viewer), youMayConfigure);
+    }
+
+    /** Whether this viewer would pass configure()'s authority check: the screen only offers the change to them. */
+    private boolean mayConfigure(CurrentUser user) {
+        try {
+            ReferenceService.requireCommunityAuthority(jdbc, user, null);
+            return true;
+        } catch (RuntimeException notTheAuthority) {
+            return false;
+        }
     }
 
     public ReviewView configure(CurrentUser user, ConfigureRequest request) {
@@ -103,6 +114,7 @@ public class CaseReviewService {
 
     public record Reviewer(UUID userId, String displayName, Instant since) {}
     public record ReviewView(boolean configured, List<Reviewer> reviewers, Integer appealWindowHours, Integer signatureThreshold,
-                             UUID ostrisAuthorityId, Integer ostrisAuthorityVersion, Instant updatedAt, boolean youReview) {}
+                             UUID ostrisAuthorityId, Integer ostrisAuthorityVersion, Instant updatedAt, boolean youReview,
+                             boolean youMayConfigure) {}
     public record ConfigureRequest(List<UUID> reviewerUserIds, Integer threshold, Integer appealWindowHours) {}
 }
