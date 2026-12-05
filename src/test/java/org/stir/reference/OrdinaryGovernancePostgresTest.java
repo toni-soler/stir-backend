@@ -26,6 +26,7 @@ import static org.mockito.Mockito.*;
 class OrdinaryGovernancePostgresTest {
     @Container static PostgreSQLContainer<?> db=new PostgreSQLContainer<>("postgres:17-alpine");
     Connection connection; JdbcTemplate jdbc; ReferenceService reference; OrdinaryGovernanceService governance;
+    CreditFloorPolicyService creditFloor; org.stir.economic.EconomicActivationService economics; OstrisClient ostris; UUID unit=UUID.randomUUID();
     UUID tenant=UUID.randomUUID(), userId=UUID.randomUUID(), community;
     UUID m1=UUID.randomUUID(), m2=UUID.randomUUID(), m3=UUID.randomUUID(), m4=UUID.randomUUID();
     CurrentUser proposer, superadmin;
@@ -41,7 +42,9 @@ class OrdinaryGovernancePostgresTest {
         jdbc.execute("set local role idax_app"); jdbc.queryForObject("select set_config('app.tenant_id',?,true)",String.class,tenant.toString());
         TenantContext.set(new TenantContext(tenant,null,userId,"test",TenantContext.DbRole.IDAX_APP));
         var independence=new ParticipantIndependenceService(jdbc,mock(OstrisClient.class));
-        reference=new ReferenceService(jdbc,independence); governance=new OrdinaryGovernanceService(jdbc,reference,new RetentionService(jdbc,reference));
+        reference=new ReferenceService(jdbc,independence); economics=org.mockito.Mockito.mock(org.stir.economic.EconomicActivationService.class); ostris=org.mockito.Mockito.mock(org.stir.economic.OstrisClient.class);
+        creditFloor=new CreditFloorPolicyService(jdbc,reference,economics,ostris);
+        governance=new OrdinaryGovernanceService(jdbc,reference,new RetentionService(jdbc,reference),creditFloor);
         proposer=mock(CurrentUser.class); when(proposer.getUserId()).thenReturn(userId);
         superadmin=mock(CurrentUser.class); when(superadmin.getUserId()).thenReturn(UUID.randomUUID()); when(superadmin.isSuperuser()).thenReturn(true);
         community=UUID.randomUUID();
@@ -69,6 +72,68 @@ class OrdinaryGovernancePostgresTest {
         jdbc.execute("set local role idax_app");
     }
     CurrentUser as(UUID id) { var u=mock(CurrentUser.class); when(u.getUserId()).thenReturn(id); return u; }
+
+    // --- Governed credit floor (CREDIT_FLOOR_POLICY.md) ---
+    void creditFloorFixtures() {
+        var binding=new org.stir.economic.MarketplaceEconomicBinding(); binding.tenantId=tenant; binding.communityId=community; binding.unitId=unit;
+        when(economics.requireMarketplaceBinding(tenant)).thenReturn(binding);
+        when(economics.marketplace()).thenReturn(new org.stir.economic.EconomicActivationService.MarketplaceEconomicView(community,"Square",unit,"FFC",2));
+        when(ostris.creditFloor(community,unit)).thenReturn(new OstrisClient.CreditFloorCurrent("-100000",false,null));
+        when(ostris.setCreditFloor(eq(community),eq(unit),any(),any(),any())).thenAnswer(call->new OstrisClient.CreditFloorPolicy(UUID.randomUUID(),community,unit,1,
+            call.getArgument(2).toString(),call.getArgument(3),call.getArgument(4),3,userId,Instant.now()));
+    }
+    CreditFloorPolicyService.PolicyRequest floor(String minor,int reviewInDays,String why) {
+        return new CreditFloorPolicyService.PolicyRequest(minor,LocalDate.now(ZoneOffset.UTC).plusDays(reviewInDays),why);
+    }
+    int status(Executable call) { return assertThrows(ResponseStatusException.class,call::run).getStatusCode().value(); }
+    interface Executable { void run(); }
+
+    @Test void creditFloorIsSetByTheCommunityAuthorityWithinTheConstitutionThenOnlyByVote() throws Exception {
+        creditFloorFixtures();
+        var before=creditFloor.view(community);
+        assertEquals("-100000",before.get("creditFloorMinor")); assertEquals(false,before.get("governed"));
+        @SuppressWarnings("unchecked") var bounds=(Map<String,Object>)before.get("bounds");
+        assertEquals("-100000",bounds.get("lowestAllowedMinor")); assertEquals(365,bounds.get("reviewMaxDays"));
+
+        assertEquals(400,status(()->creditFloor.setDirect(proposer,community,floor("-100001",90,"too deep"))),"below the constitutional bound");
+        assertEquals(400,status(()->creditFloor.setDirect(proposer,community,floor("-50000",366,"too late"))),"review beyond the constitutional period");
+        assertEquals(400,status(()->creditFloor.setDirect(proposer,community,floor("-50000",0,"today"))),"a review date must be in the future");
+        assertEquals(400,status(()->creditFloor.setDirect(proposer,community,floor("-50000",90," "))),"a reason is required");
+        assertEquals(400,status(()->creditFloor.setDirect(proposer,community,floor("500",90,"positive"))),"a floor above zero is not a floor");
+        assertThrows(AccessDeniedException.class,()->creditFloor.setDirect(as(m1),community,floor("-50000",90,"not an owner")));
+
+        var direct=creditFloor.setDirect(proposer,community,floor("-50000",90,"Start small while we learn"));
+        @SuppressWarnings("unchecked") var policy=(Map<String,Object>)direct.get("policy");
+        assertEquals(1,policy.get("version")); assertEquals("COMMUNITY_AUTHORITY",policy.get("decided_via"));
+        assertEquals(userId,policy.get("proposed_by")); assertEquals("-50000",direct.get("creditFloorMinor"));
+        verify(ostris).setCreditFloor(eq(community),eq(unit),eq(new java.math.BigInteger("-50000")),eq("STIR credit floor policy v1"),eq((String)policy.get("digest_sha256")));
+
+        governance.setEnabled(proposer,community,true);
+        assertEquals(409,status(()->creditFloor.setDirect(proposer,community,floor("-60000",90,"direct again"))),"ordinary governance on: only by vote");
+        assertEquals(400,status(()->governance.proposeCreditFloorChange(proposer,community,floor("-200000",90,"beyond the constitution"))));
+
+        var proposal=governance.proposeCreditFloorChange(proposer,community,floor("-80000",180,"More room for newcomers"));
+        UUID proposalId=UUID.fromString(proposal.get("id").toString());
+        governance.vote(as(m1),proposalId,"APPROVE"); governance.vote(as(m2),proposalId,"APPROVE"); governance.vote(as(m3),proposalId,"REJECT");
+        expireVotingWindow(proposalId);
+        governance.execute(proposer,proposalId);
+        var voted=creditFloor.current(community);
+        assertEquals(2,voted.get("version")); assertEquals("ORDINARY_GOVERNANCE",voted.get("decided_via"));
+        assertEquals(proposalId,voted.get("ordinary_proposal_id")); assertEquals(0,new BigDecimal("-80000").compareTo((BigDecimal)voted.get("credit_floor_minor")));
+        assertEquals(2,creditFloor.history(community).size());
+        assertThrows(Exception.class,()->jdbc.update("update stir.credit_floor_policy set explanation='rewritten' where tenant_id=?",tenant),"append-only");
+    }
+
+    @Test void aCreditFloorVoteGoesStaleWhenAnotherPolicyLandsFirst() throws Exception {
+        creditFloorFixtures();
+        governance.setEnabled(proposer,community,true);
+        UUID first=UUID.fromString(governance.proposeCreditFloorChange(proposer,community,floor("-10000",90,"first")).get("id").toString());
+        UUID second=UUID.fromString(governance.proposeCreditFloorChange(proposer,community,floor("-20000",90,"second")).get("id").toString());
+        for(UUID p:List.of(first,second)) { governance.vote(as(m1),p,"APPROVE"); governance.vote(as(m2),p,"APPROVE"); governance.vote(as(m3),p,"APPROVE"); expireVotingWindow(p); }
+        governance.execute(proposer,first);
+        assertEquals(409,status(()->governance.execute(proposer,second)),"voted against a policy that is no longer current");
+        assertEquals(1,creditFloor.history(community).size());
+    }
 
     @Test void fullLifecycleApprovedProposalPublishesExactlyTheVotedReference() throws Exception {
         governance.setEnabled(proposer,community,true);

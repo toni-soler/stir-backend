@@ -27,8 +27,9 @@ public class OrdinaryGovernanceService {
     private final JdbcTemplate db;
     private final ReferenceService reference;
     private final RetentionService retention;
-    public OrdinaryGovernanceService(JdbcTemplate db, ReferenceService reference, RetentionService retention) {
-        this.db=db; this.reference=reference; this.retention=retention;
+    private final CreditFloorPolicyService creditFloor;
+    public OrdinaryGovernanceService(JdbcTemplate db, ReferenceService reference, RetentionService retention, CreditFloorPolicyService creditFloor) {
+        this.db=db; this.reference=reference; this.retention=retention; this.creditFloor=creditFloor;
     }
 
     private Map<String,Object> one(String sql,Object...args) {
@@ -207,6 +208,21 @@ public class OrdinaryGovernanceService {
         return proposal(proposal);
     }
 
+    /** Credit floor (CREDIT_FLOOR_POLICY.md): community-scoped like retention. Checked against the
+     * constitutional bounds now and again at execution, since the seven keys may change them. */
+    public Map<String,Object> proposeCreditFloorChange(CurrentUser user,UUID community,CreditFloorPolicyService.PolicyRequest r) {
+        ReferenceService.requireCommunityAuthority(db,user,community);
+        UUID actor=ReferenceService.actor(user);
+        requireElector(community,actor);
+        var floor=creditFloor.validate(community,r);
+        var payloadMap=new LinkedHashMap<String,Object>();
+        payloadMap.put("creditFloorMinor",floor.toString()); payloadMap.put("reviewBy",r.reviewBy().toString());
+        payloadMap.put("explanation",r.explanation().trim());
+        String payload=ReferenceService.canonical(payloadMap);
+        UUID proposal=freezeProposal(user,community,null,"CREDIT_FLOOR_POLICY_CHANGE",null,payload,creditFloor.stateDigest(community));
+        return proposal(proposal);
+    }
+
     // --- Voting ---
     public Map<String,Object> vote(CurrentUser user,UUID proposalId,String choice) {
         ReferenceService.requireBoundCommunity(db,null);
@@ -273,6 +289,8 @@ public class OrdinaryGovernanceService {
         if("COMMUNITY_SEED_PUBLICATION".equals(type)) return false;
         String current="RETENTION_POLICY_CHANGE".equals(type)
             ? retentionPolicyStateDigest((UUID)proposal.get("community_id"))
+            : "CREDIT_FLOOR_POLICY_CHANGE".equals(type)
+            ? creditFloor.stateDigest((UUID)proposal.get("community_id"))
             : policyStateDigest((UUID)proposal.get("definition_id"));
         return !current.equals(proposal.get("reference_state_digest"));
     }
@@ -315,6 +333,12 @@ public class OrdinaryGovernanceService {
             var payload=ReferenceService.parse((String)proposal.get("payload_json"));
             var r=new RetentionService.PolicyRequest((int)payload.get("retentionPeriodDays"),(String)payload.get("explanation"));
             result=retention.setPolicyDirect(user,(UUID)proposal.get("community_id"),r);
+        } else if("CREDIT_FLOOR_POLICY_CHANGE".equals(type)) {
+            var payload=ReferenceService.parse((String)proposal.get("payload_json"));
+            var r=new CreditFloorPolicyService.PolicyRequest((String)payload.get("creditFloorMinor"),
+                java.time.LocalDate.parse((String)payload.get("reviewBy")),(String)payload.get("explanation"));
+            result=creditFloor.apply(ReferenceService.actor(user),(UUID)proposal.get("community_id"),r,(UUID)proposal.get("created_by"),
+                "ORDINARY_GOVERNANCE",proposalId);
         } else if("COMMUNITY_SEED_PUBLICATION".equals(type)) {
             var payload=ReferenceService.parse((String)proposal.get("payload_json"));
             result=reference.insertSeedDirect((UUID)proposal.get("definition_id"),proposalId,ReferenceService.actor(user),

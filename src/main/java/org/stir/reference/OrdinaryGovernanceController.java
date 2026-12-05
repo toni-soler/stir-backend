@@ -61,6 +61,10 @@ public class OrdinaryGovernanceController {
         
         return service.proposeRetentionPolicyChange(user,communityId,new RetentionService.PolicyRequest(r.retentionPeriodDays(),r.explanation()));
     }
+    @PostMapping("/proposals/community/{communityId}/credit-floor") @PreAuthorize("@permissionService.hasPermission('stir.governance.vote')")
+    public Object proposeCreditFloorChange(@PathVariable UUID communityId,@AuthenticationPrincipal CurrentUser user,@RequestBody CreditFloorPolicyController.PolicyRequest r) {
+        return service.proposeCreditFloorChange(user,communityId,new CreditFloorPolicyService.PolicyRequest(r.creditFloorMinor(),r.reviewBy(),r.explanation()));
+    }
     @PostMapping("/proposals/{definitionId}/seed") @PreAuthorize("@permissionService.hasPermission('stir.governance.vote')")
     public Object proposeCommunitySeed(@PathVariable UUID definitionId,@AuthenticationPrincipal CurrentUser user,@Valid @RequestBody SeedRequest r) {
         

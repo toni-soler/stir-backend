@@ -106,9 +106,16 @@ public class SevenKeysService {
         CredentialEnvelope envelope() { return CredentialEnvelope.of(guardianSignature, guardianEnvelope); }
     }
 
-    static Map<String,Object> initialConstitution() {
+    static final String SCHEMA_1="STIR-MARKET-CONSTITUTION-1", SCHEMA_2="STIR-MARKET-CONSTITUTION-2";
+    /** Schema 2 bounds the governed credit floor (CREDIT_FLOOR_POLICY.md): the lowest floor any
+     * ordinary policy may set, in the unit's minor units, and the longest a policy may go
+     * unreviewed. A schema-1 constitution (bootstrapped before schema 2) is still valid; until the
+     * seven keys amend it to schema 2 the credit floor bounds are these defaults. */
+    static final String DEFAULT_CREDIT_FLOOR_LOWEST_MINOR="-100000";
+    static final int DEFAULT_CREDIT_FLOOR_REVIEW_MAX_DAYS=365;
+    static Map<String,Object> schema1Constitution() {
         var m=new LinkedHashMap<String,Object>();
-        m.put("schema","STIR-MARKET-CONSTITUTION-1");
+        m.put("schema",SCHEMA_1);
         m.put("provenanceRequired",true); m.put("historyImmutable",true);
         m.put("independenceChecksRequired",true); m.put("concentrationChecksRequired",true);
         m.put("minimumObservationFloor",5); m.put("minimumParticipantFloor",6);
@@ -116,9 +123,18 @@ public class SevenKeysService {
         m.put("guardianMayGovern",false); m.put("constitutionalThreshold",7);
         return m;
     }
+    static Map<String,Object> initialConstitution() {
+        var m=schema1Constitution();
+        m.put("schema",SCHEMA_2);
+        m.put("creditFloorLowestAllowedMinor",DEFAULT_CREDIT_FLOOR_LOWEST_MINOR);
+        m.put("creditFloorReviewMaxDays",DEFAULT_CREDIT_FLOOR_REVIEW_MAX_DAYS);
+        return m;
+    }
     static void validateConstitution(Map<String,Object> m) {
-        if(!m.keySet().equals(initialConstitution().keySet()) ||
-           !"STIR-MARKET-CONSTITUTION-1".equals(m.get("schema")) ||
+        boolean schema2=SCHEMA_2.equals(m.get("schema"));
+        if(!m.keySet().equals((schema2?initialConstitution():schema1Constitution()).keySet()) ||
+           !(schema2 || SCHEMA_1.equals(m.get("schema"))) ||
+           (schema2 && !validCreditBounds(m.get("creditFloorLowestAllowedMinor"),m.get("creditFloorReviewMaxDays"))) ||
            !Boolean.TRUE.equals(m.get("provenanceRequired")) ||
            !Boolean.TRUE.equals(m.get("historyImmutable")) ||
            !Boolean.FALSE.equals(m.get("guardianMayGovern")) ||
@@ -131,6 +147,12 @@ public class SevenKeysService {
            (int)m.get("minimumParticipantFloor")<6 ||
            !"0.50".equals(m.get("maximumParticipantShareCeiling")))
             throw new ResponseStatusException(BAD_REQUEST,"Invalid or forbidden constitutional field");
+    }
+    /** A floor bound is a non-positive integer of minor units (at most 30 digits); a review period
+     * is 30 days to 3 years. */
+    static boolean validCreditBounds(Object lowest,Object reviewMaxDays) {
+        return lowest instanceof String l && l.matches("0|-[1-9][0-9]{0,29}")
+            && reviewMaxDays instanceof Integer d && d>=30 && d<=1095;
     }
     private Map<String,Object> one(String sql,Object...args) {
         var rows=db.queryForList(sql,args);
@@ -239,8 +261,11 @@ public class SevenKeysService {
         if("AMEND_CONSTITUTION".equals(action)) {
             validateConstitution(input.after());
             var before=ReferenceService.parse((String)constitution(community).get("canonical_json"));
+            if(SCHEMA_2.equals(before.get("schema")) && !SCHEMA_2.equals(input.after().get("schema")))
+                throw new ResponseStatusException(BAD_REQUEST,"A constitution cannot go back to an earlier schema");
             var changed=new TreeSet<String>();
-            for(String field:before.keySet()) if(!Objects.equals(before.get(field),input.after().get(field))) changed.add(field);
+            var fields=new TreeSet<String>(before.keySet()); fields.addAll(input.after().keySet());
+            for(String field:fields) if(!Objects.equals(before.get(field),input.after().get(field))) changed.add(field);
             if(changed.isEmpty() || !changed.equals(new TreeSet<>(input.affectedFields())))
                 throw new ResponseStatusException(BAD_REQUEST,"Semantic diff does not match affected fields");
         } else if("REMOVE_GUARDIAN".equals(action)) {

@@ -173,6 +173,23 @@ public class OstrisClient {
     public record Entry(String accountId, String amount) {}
     public record CommunityCreated(UUID communityId) {}
     public record UnitCreated(UUID unitId, String code, int scale) {}
+    /** The community's governed credit floor for one unit (osTRIS V9). The decision is named by its
+     * reference and digest; presenting the same decision again is idempotent in osTRIS. */
+    public CreditFloorPolicy setCreditFloor(UUID community, UUID unit, java.math.BigInteger creditFloor, String policyReference, String policyDigest) {
+        var body = new java.util.LinkedHashMap<String, Object>();
+        body.put("creditFloor", creditFloor); body.put("policyReference", policyReference); body.put("policyDigest", policyDigest);
+        try {
+            return client.put().uri("/api/ostris/communities/" + community + "/units/" + unit + "/credit-floor")
+                .header("Authorization", currentAuthorizationHeader()).headers(this::applyTenant)
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON).body(body).retrieve().body(CreditFloorPolicy.class);
+        } catch (org.springframework.web.client.RestClientResponseException ex) { throw StirOstrisException.from(ex); }
+    }
+    public CreditFloorCurrent creditFloor(UUID community, UUID unit) {
+        return get("/api/ostris/communities/" + community + "/units/" + unit + "/credit-floor", CreditFloorCurrent.class);
+    }
+    public record CreditFloorPolicy(UUID policyId, UUID communityId, UUID unitId, int version, String creditFloor, String policyReference,
+        String policyDigest, int accountsUpdated, UUID setBy, java.time.Instant setAt) {}
+    public record CreditFloorCurrent(String creditFloor, boolean governed, CreditFloorPolicy policy) {}
     public record ActivationResult(UUID participantId, UUID accountId, UUID controllerId, UUID credentialId, UUID unitId, String creditFloor, String balanceProjection) {}
     public record CommunityView(UUID communityId, String name, long nextSequence) {}
     public record UnitView(UUID unitId, String code, int scale) {}
