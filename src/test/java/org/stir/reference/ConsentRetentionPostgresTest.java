@@ -43,7 +43,7 @@ class ConsentRetentionPostgresTest {
         TenantContext.set(new TenantContext(tenant,null,userId,"test",TenantContext.DbRole.IDAX_APP));
         var independence=new ParticipantIndependenceService(jdbc,mock(OstrisClient.class));
         reference=new ReferenceService(jdbc,independence); consent=new ConsentService(jdbc); retention=new RetentionService(jdbc,reference);
-        integrity=new MarketIntegrityService(jdbc); governance=new OrdinaryGovernanceService(jdbc,reference,retention);
+        integrity=new MarketIntegrityService(jdbc); governance=new OrdinaryGovernanceService(jdbc,reference,retention,new CreditFloorPolicyService(jdbc,reference,org.mockito.Mockito.mock(org.stir.economic.EconomicActivationService.class),org.mockito.Mockito.mock(org.stir.economic.OstrisClient.class)));
         publisher=mock(CurrentUser.class); when(publisher.getUserId()).thenReturn(userId);
         superadmin=mock(CurrentUser.class); when(superadmin.getUserId()).thenReturn(UUID.randomUUID()); when(superadmin.isSuperuser()).thenReturn(true);
         community=UUID.randomUUID();

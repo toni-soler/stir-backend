@@ -30,11 +30,25 @@ class SevenKeysCryptoTest {
     @Test void initialConstitutionDigestMatchesTheSharedFrontendVector() {
         String canonical=new String(
             org.stir.negotiation.CanonicalJson.canonicalBytes(SevenKeysService.initialConstitution()),java.nio.charset.StandardCharsets.UTF_8);
-        assertEquals("{\"concentrationChecksRequired\":true,\"constitutionalThreshold\":7,\"guardianMayGovern\":false,"+
+        assertEquals("{\"concentrationChecksRequired\":true,\"constitutionalThreshold\":7,"+
+            "\"creditFloorLowestAllowedMinor\":\"-100000\",\"creditFloorReviewMaxDays\":365,\"guardianMayGovern\":false,"+
             "\"historyImmutable\":true,\"independenceChecksRequired\":true,\"maximumParticipantShareCeiling\":\"0.50\","+
-            "\"minimumObservationFloor\":5,\"minimumParticipantFloor\":6,\"provenanceRequired\":true,\"schema\":\"STIR-MARKET-CONSTITUTION-1\"}",
+            "\"minimumObservationFloor\":5,\"minimumParticipantFloor\":6,\"provenanceRequired\":true,\"schema\":\"STIR-MARKET-CONSTITUTION-2\"}",
             canonical);
-        assertEquals("8254b12fba01df8b2527a3583302573fe8a47d6ba30696003731e22200c79da5",
+        assertEquals("7de530bbc47c93a853d784170dd57106c173e96461d4501beffb3110880c1cb6",
             org.stir.negotiation.CanonicalJson.sha256Hex(canonical.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+    /** Schema 1 (bootstrapped before the credit floor bounds) stays valid; schema 2 must carry sane
+     * bounds; a constitution can never mix the two. */
+    @Test void constitutionSchemasAndCreditFloorBounds() {
+        SevenKeysService.validateConstitution(SevenKeysService.schema1Constitution());
+        SevenKeysService.validateConstitution(SevenKeysService.initialConstitution());
+        for (Object[] bad : new Object[][]{{"creditFloorLowestAllowedMinor","100"},{"creditFloorLowestAllowedMinor","-01"},{"creditFloorLowestAllowedMinor",-100000},
+                {"creditFloorReviewMaxDays",29},{"creditFloorReviewMaxDays",1096},{"schema","STIR-MARKET-CONSTITUTION-1"}}) {
+            var m=new java.util.LinkedHashMap<>(SevenKeysService.initialConstitution()); m.put((String)bad[0],bad[1]);
+            assertThrows(org.springframework.web.server.ResponseStatusException.class,()->SevenKeysService.validateConstitution(m),bad[0]+"="+bad[1]);
+        }
+        var mixed=new java.util.LinkedHashMap<>(SevenKeysService.schema1Constitution()); mixed.put("creditFloorReviewMaxDays",365);
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->SevenKeysService.validateConstitution(mixed));
     }
 }

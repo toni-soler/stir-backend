@@ -97,7 +97,7 @@ public class ReferenceService {
         definition(id);
         db.queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))",tenant()+":"+id);
     }
-    private Map<String,Object> constitution(UUID community) {
+    Map<String,Object> constitution(UUID community) {
         var rows=db.queryForList("select version,canonical_json,digest_sha256 from stir.market_constitution where tenant_id=? and community_id=? order by version desc limit 1",tenant(),community);
         if(rows.isEmpty()) return Map.of("version",0,"canonical_json",canonical(SevenKeysService.initialConstitution()),
             "digest_sha256",digest(canonical(SevenKeysService.initialConstitution())));
