@@ -29,9 +29,10 @@ public class OrdinaryGovernanceService {
     private final RetentionService retention;
     private final CreditFloorPolicyService creditFloor;
     private final CommunityCharterService charter;
+    private final EssentialNeedsPolicyService essentialNeeds;
     public OrdinaryGovernanceService(JdbcTemplate db, ReferenceService reference, RetentionService retention, CreditFloorPolicyService creditFloor,
-            CommunityCharterService charter) {
-        this.db=db; this.reference=reference; this.retention=retention; this.creditFloor=creditFloor; this.charter=charter;
+            CommunityCharterService charter, EssentialNeedsPolicyService essentialNeeds) {
+        this.db=db; this.reference=reference; this.retention=retention; this.creditFloor=creditFloor; this.charter=charter; this.essentialNeeds=essentialNeeds;
     }
 
     private Map<String,Object> one(String sql,Object...args) {
@@ -240,6 +241,20 @@ public class OrdinaryGovernanceService {
         return proposal(proposal);
     }
 
+    /** The essential needs policy (ESSENTIAL_NEEDS.md): community-scoped like retention. */
+    public Map<String,Object> proposeEssentialNeedsChange(CurrentUser user,UUID community,EssentialNeedsPolicyService.PolicyRequest r) {
+        ReferenceService.requireCommunityAuthority(db,user,community);
+        UUID actor=ReferenceService.actor(user);
+        requireElector(community,actor);
+        var categories=essentialNeeds.validate(r);
+        var payloadMap=new LinkedHashMap<String,Object>();
+        payloadMap.put("categories",EssentialNeedsPolicyService.read(EssentialNeedsPolicyService.write(categories)));
+        payloadMap.put("reviewBy",r.reviewBy().toString());
+        String payload=ReferenceService.canonical(payloadMap);
+        UUID proposal=freezeProposal(user,community,null,"ESSENTIAL_NEEDS_POLICY_CHANGE",null,payload,essentialNeeds.stateDigest(community));
+        return proposal(proposal);
+    }
+
     // --- Voting ---
     public Map<String,Object> vote(CurrentUser user,UUID proposalId,String choice) {
         ReferenceService.requireBoundCommunity(db,null);
@@ -310,6 +325,8 @@ public class OrdinaryGovernanceService {
             ? creditFloor.stateDigest((UUID)proposal.get("community_id"))
             : "COMMUNITY_CHARTER_CHANGE".equals(type)
             ? charter.stateDigest((UUID)proposal.get("community_id"))
+            : "ESSENTIAL_NEEDS_POLICY_CHANGE".equals(type)
+            ? essentialNeeds.stateDigest((UUID)proposal.get("community_id"))
             : policyStateDigest((UUID)proposal.get("definition_id"));
         return !current.equals(proposal.get("reference_state_digest"));
     }
@@ -364,6 +381,14 @@ public class OrdinaryGovernanceService {
                 (String)payload.get("initialConvention"),(String)payload.get("conventionNote"),java.time.LocalDate.parse((String)payload.get("reviewBy")));
             result=charter.apply(ReferenceService.actor(user),(UUID)proposal.get("community_id"),r,(UUID)proposal.get("created_by"),
                 "ORDINARY_GOVERNANCE",proposalId);
+        } else if("ESSENTIAL_NEEDS_POLICY_CHANGE".equals(type)) {
+            var payload=ReferenceService.parse((String)proposal.get("payload_json"));
+            @SuppressWarnings("unchecked") var raw=(List<Map<String,Object>>)payload.get("categories");
+            var categories=raw.stream().map(c->new EssentialNeedsPolicyService.Category((String)c.get("code"),(String)c.get("name"),(String)c.get("reason"),
+                (String)c.get("scope"),(String)c.get("access"),(String)c.get("accessNote"),(String)c.get("cost"))).toList();
+            result=essentialNeeds.apply(ReferenceService.actor(user),(UUID)proposal.get("community_id"),
+                new EssentialNeedsPolicyService.PolicyRequest(categories,java.time.LocalDate.parse((String)payload.get("reviewBy"))),
+                (UUID)proposal.get("created_by"),"ORDINARY_GOVERNANCE",proposalId);
         } else if("COMMUNITY_SEED_PUBLICATION".equals(type)) {
             var payload=ReferenceService.parse((String)proposal.get("payload_json"));
             result=reference.insertSeedDirect((UUID)proposal.get("definition_id"),proposalId,ReferenceService.actor(user),

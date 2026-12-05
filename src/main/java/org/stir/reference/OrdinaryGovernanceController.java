@@ -69,6 +69,10 @@ public class OrdinaryGovernanceController {
     public Object proposeCharterChange(@PathVariable UUID communityId,@AuthenticationPrincipal CurrentUser user,@RequestBody CommunityCharterController.StatementRequest r) {
         return service.proposeCharterChange(user,communityId,r.toService());
     }
+    @PostMapping("/proposals/community/{communityId}/essential-needs") @PreAuthorize("@permissionService.hasPermission('stir.governance.vote')")
+    public Object proposeEssentialNeedsChange(@PathVariable UUID communityId,@AuthenticationPrincipal CurrentUser user,@RequestBody org.stir.essential.EssentialNeedsController.PolicyRequest r) {
+        return service.proposeEssentialNeedsChange(user,communityId,r.toService());
+    }
     @PostMapping("/proposals/{definitionId}/seed") @PreAuthorize("@permissionService.hasPermission('stir.governance.vote')")
     public Object proposeCommunitySeed(@PathVariable UUID definitionId,@AuthenticationPrincipal CurrentUser user,@Valid @RequestBody SeedRequest r) {
         

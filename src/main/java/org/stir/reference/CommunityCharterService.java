@@ -152,6 +152,8 @@ public class CommunityCharterService {
         known.put("seeds", count("select count(distinct s.definition_id) from stir.community_seed s where s.tenant_id=? and s.valid_until > now()", tenant));
         known.put("definitions", count("select count(*) from stir.reference_definition where tenant_id=? and community_id=?", tenant, community));
         known.put("creditFloorDecided", credit != null);
+        var essential = first("select version,categories_json,review_by from stir.essential_needs_policy where tenant_id=? and community_id=? order by version desc limit 1", tenant, community);
+        known.put("essentialCategories", essential == null ? 0 : EssentialNeedsPolicyService.read((String) essential.get("categories_json")).size());
         out.put("known", known);
         var proposed = new LinkedHashMap<String, Object>();
         proposed.put("referenceProposals", count("select count(*) from stir.reference_proposal p where p.tenant_id=? and not exists "
@@ -160,10 +162,12 @@ public class CommunityCharterService {
         out.put("proposed", proposed);
         var pending = new LinkedHashMap<String, Object>();
         pending.put("openObjections", count("select count(*) from stir.reference_objection where tenant_id=? and status='OPEN'", tenant));
+        pending.put("essentialClaims", count("select count(*) from stir.essential_need_claim where tenant_id=? and status='PENDING'", tenant));
         pending.put("approvedNotExecuted", count("select count(*) from stir.ordinary_proposal where tenant_id=? and community_id=? and status='APPROVED'", tenant, community));
         var reviews = new ArrayList<Map<String, Object>>();
         if (statement != null) reviews.add(due("CHARTER", ((Date) statement.get("review_by")).toLocalDate(), today));
         if (credit != null) reviews.add(due("CREDIT_FLOOR", ((Date) credit.get("review_by")).toLocalDate(), today));
+        if (essential != null) reviews.add(due("ESSENTIAL_NEEDS", ((Date) essential.get("review_by")).toLocalDate(), today));
         pending.put("reviews", reviews);
         out.put("pending", pending);
         out.put("readyForFirstAgreement", statement != null && ((int) known.get("references") > 0 || (int) known.get("seeds") > 0 || "NO_NUMBER".equals(statement.get("initial_convention"))));
