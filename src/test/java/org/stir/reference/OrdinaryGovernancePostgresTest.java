@@ -26,7 +26,7 @@ import static org.mockito.Mockito.*;
 class OrdinaryGovernancePostgresTest {
     @Container static PostgreSQLContainer<?> db=new PostgreSQLContainer<>("postgres:17-alpine");
     Connection connection; JdbcTemplate jdbc; ReferenceService reference; OrdinaryGovernanceService governance;
-    CreditFloorPolicyService creditFloor; CommunityCharterService charter; org.stir.economic.EconomicActivationService economics; OstrisClient ostris; UUID unit=UUID.randomUUID();
+    CreditFloorPolicyService creditFloor; CommunityCharterService charter; EssentialNeedsPolicyService essentialNeeds; org.stir.economic.EconomicActivationService economics; OstrisClient ostris; UUID unit=UUID.randomUUID();
     UUID tenant=UUID.randomUUID(), userId=UUID.randomUUID(), community;
     UUID m1=UUID.randomUUID(), m2=UUID.randomUUID(), m3=UUID.randomUUID(), m4=UUID.randomUUID();
     CurrentUser proposer, superadmin;
@@ -45,7 +45,8 @@ class OrdinaryGovernancePostgresTest {
         reference=new ReferenceService(jdbc,independence); economics=org.mockito.Mockito.mock(org.stir.economic.EconomicActivationService.class); ostris=org.mockito.Mockito.mock(org.stir.economic.OstrisClient.class);
         creditFloor=new CreditFloorPolicyService(jdbc,reference,economics,ostris);
         charter=new CommunityCharterService(jdbc,reference);
-        governance=new OrdinaryGovernanceService(jdbc,reference,new RetentionService(jdbc,reference),creditFloor,charter);
+        essentialNeeds=new EssentialNeedsPolicyService(jdbc,reference);
+        governance=new OrdinaryGovernanceService(jdbc,reference,new RetentionService(jdbc,reference),creditFloor,charter,essentialNeeds);
         proposer=mock(CurrentUser.class); when(proposer.getUserId()).thenReturn(userId);
         superadmin=mock(CurrentUser.class); when(superadmin.getUserId()).thenReturn(UUID.randomUUID()); when(superadmin.isSuperuser()).thenReturn(true);
         community=UUID.randomUUID();
@@ -176,6 +177,42 @@ class OrdinaryGovernancePostgresTest {
         assertEquals(2,voted.get("version")); assertEquals("ORDINARY_GOVERNANCE",voted.get("decided_via")); assertEquals("TIME",voted.get("initial_convention"));
         assertEquals(proposalId,voted.get("ordinary_proposal_id"));
         assertThrows(Exception.class,()->jdbc.update("update stir.community_charter set scope='rewritten afterwards' where tenant_id=?",tenant),"append-only");
+    }
+
+    // --- Essential needs policy (ESSENTIAL_NEEDS.md) ---
+    EssentialNeedsPolicyService.Category food(String access) {
+        return new EssentialNeedsPolicyService.Category("FOOD","Food","Nobody in the square goes without a meal","Basic groceries for a household",
+            access,"Needs are served before other wants of the same kind","Other buyers may wait a little longer for the same goods");
+    }
+    @Test void theEssentialNeedsPolicyIsDecidedLikeTheCharter() throws Exception {
+        LocalDate review=LocalDate.now(ZoneOffset.UTC).plusDays(120);
+        assertNull(essentialNeeds.viewBound().get("policy"));
+        assertEquals(400,status(()->essentialNeeds.setDirect(proposer,new EssentialNeedsPolicyService.PolicyRequest(List.of(),review))));
+        assertEquals(400,status(()->essentialNeeds.setDirect(proposer,new EssentialNeedsPolicyService.PolicyRequest(List.of(food("LOTTERY")),review))),"unknown access");
+        assertEquals(400,status(()->essentialNeeds.setDirect(proposer,new EssentialNeedsPolicyService.PolicyRequest(List.of(food("PRIORITY"),food("TURNS")),review))),"duplicate code");
+        var noCost=new EssentialNeedsPolicyService.Category("CARE","Care","Someone to look after a child","",
+            "TURNS","","");
+        assertEquals(400,status(()->essentialNeeds.setDirect(proposer,new EssentialNeedsPolicyService.PolicyRequest(List.of(noCost),review))),"the cost must be stated");
+        assertThrows(AccessDeniedException.class,()->essentialNeeds.setDirect(as(m1),new EssentialNeedsPolicyService.PolicyRequest(List.of(food("PRIORITY")),review)));
+
+        var view=essentialNeeds.setDirect(proposer,new EssentialNeedsPolicyService.PolicyRequest(List.of(food("PRIORITY")),review));
+        @SuppressWarnings("unchecked") var policy=(Map<String,Object>)view.get("policy");
+        assertEquals(1,policy.get("version")); assertEquals("COMMUNITY_AUTHORITY",policy.get("decided_via"));
+        assertEquals("PRIORITY",((List<Map<String,Object>>)policy.get("categories")).getFirst().get("access"));
+        assertEquals("Food",essentialNeeds.category("FOOD").get("name")); assertEquals(1,essentialNeeds.category("FOOD").get("policyVersion"));
+        assertNull(essentialNeeds.category("HOUSING"));
+        @SuppressWarnings("unchecked") var known=(Map<String,Object>)charter.overview().get("known");
+        assertEquals(1,known.get("essentialCategories"));
+
+        governance.setEnabled(proposer,community,true);
+        assertEquals(409,status(()->essentialNeeds.setDirect(proposer,new EssentialNeedsPolicyService.PolicyRequest(List.of(food("TURNS")),review))));
+        var proposal=governance.proposeEssentialNeedsChange(proposer,community,new EssentialNeedsPolicyService.PolicyRequest(List.of(food("RESERVE")),review));
+        UUID proposalId=UUID.fromString(proposal.get("id").toString());
+        governance.vote(as(m1),proposalId,"APPROVE"); governance.vote(as(m2),proposalId,"APPROVE"); governance.vote(as(m3),proposalId,"APPROVE");
+        expireVotingWindow(proposalId);
+        governance.execute(proposer,proposalId);
+        assertEquals("RESERVE",essentialNeeds.category("FOOD").get("access")); assertEquals(2,essentialNeeds.category("FOOD").get("policyVersion"));
+        assertThrows(Exception.class,()->jdbc.update("update stir.essential_needs_policy set categories_json='[]' where tenant_id=?",tenant),"append-only");
     }
 
     @Test void fullLifecycleApprovedProposalPublishesExactlyTheVotedReference() throws Exception {
