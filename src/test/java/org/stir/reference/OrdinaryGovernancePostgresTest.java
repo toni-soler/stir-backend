@@ -26,7 +26,7 @@ import static org.mockito.Mockito.*;
 class OrdinaryGovernancePostgresTest {
     @Container static PostgreSQLContainer<?> db=new PostgreSQLContainer<>("postgres:17-alpine");
     Connection connection; JdbcTemplate jdbc; ReferenceService reference; OrdinaryGovernanceService governance;
-    CreditFloorPolicyService creditFloor; org.stir.economic.EconomicActivationService economics; OstrisClient ostris; UUID unit=UUID.randomUUID();
+    CreditFloorPolicyService creditFloor; CommunityCharterService charter; org.stir.economic.EconomicActivationService economics; OstrisClient ostris; UUID unit=UUID.randomUUID();
     UUID tenant=UUID.randomUUID(), userId=UUID.randomUUID(), community;
     UUID m1=UUID.randomUUID(), m2=UUID.randomUUID(), m3=UUID.randomUUID(), m4=UUID.randomUUID();
     CurrentUser proposer, superadmin;
@@ -44,7 +44,8 @@ class OrdinaryGovernancePostgresTest {
         var independence=new ParticipantIndependenceService(jdbc,mock(OstrisClient.class));
         reference=new ReferenceService(jdbc,independence); economics=org.mockito.Mockito.mock(org.stir.economic.EconomicActivationService.class); ostris=org.mockito.Mockito.mock(org.stir.economic.OstrisClient.class);
         creditFloor=new CreditFloorPolicyService(jdbc,reference,economics,ostris);
-        governance=new OrdinaryGovernanceService(jdbc,reference,new RetentionService(jdbc,reference),creditFloor);
+        charter=new CommunityCharterService(jdbc,reference);
+        governance=new OrdinaryGovernanceService(jdbc,reference,new RetentionService(jdbc,reference),creditFloor,charter);
         proposer=mock(CurrentUser.class); when(proposer.getUserId()).thenReturn(userId);
         superadmin=mock(CurrentUser.class); when(superadmin.getUserId()).thenReturn(UUID.randomUUID()); when(superadmin.isSuperuser()).thenReturn(true);
         community=UUID.randomUUID();
@@ -133,6 +134,48 @@ class OrdinaryGovernancePostgresTest {
         governance.execute(proposer,first);
         assertEquals(409,status(()->governance.execute(proposer,second)),"voted against a policy that is no longer current");
         assertEquals(1,creditFloor.history(community).size());
+    }
+
+    // --- Community charter (COMMUNITY_CHARTER.md) ---
+    CommunityCharterService.StatementRequest statement(String convention,int reviewInDays) {
+        return new CommunityCharterService.StatementRequest("Goods and services between neighbours of the square",
+            "Rent, wages and anything paid by an employer","FIAT_ORIENTATION".equals(convention)?convention:convention,
+            "We start from euro prices as orientation only",LocalDate.now(ZoneOffset.UTC).plusDays(reviewInDays));
+    }
+
+    @Test void theCharterStatementIsDecidedLikeTheCreditFloorAndTheOverviewSaysWhoDecidesWhat() throws Exception {
+        var empty=charter.overview();
+        assertNull(empty.get("statement")); assertEquals("WORKSPACE_OWNERS_AND_ADMINS",empty.get("communityAuthority"));
+        assertEquals(false,empty.get("readyForFirstAgreement"));
+        @SuppressWarnings("unchecked") var keys=(Map<String,Object>)empty.get("sevenKeys");
+        assertEquals(false,keys.get("bootstrapped")); assertEquals(0,keys.get("constitutionVersion"));
+
+        assertEquals(400,status(()->charter.setDirect(proposer,new CommunityCharterService.StatementRequest("short","Rent and wages","TIME","",LocalDate.now(ZoneOffset.UTC).plusDays(30)))));
+        assertEquals(400,status(()->charter.setDirect(proposer,statement("GOLD",30))),"unknown convention");
+        assertEquals(400,status(()->charter.setDirect(proposer,statement("TIME",731))),"review too far");
+        assertThrows(AccessDeniedException.class,()->charter.setDirect(as(m1),statement("TIME",30)),"not the community authority");
+
+        var direct=charter.setDirect(proposer,statement("NO_NUMBER",180));
+        @SuppressWarnings("unchecked") var first=(Map<String,Object>)direct.get("statement");
+        assertEquals(1,first.get("version")); assertEquals("COMMUNITY_AUTHORITY",first.get("decided_via")); assertEquals("NO_NUMBER",first.get("initial_convention"));
+        assertEquals(true,direct.get("readyForFirstAgreement"),"no number at all is a valid start");
+        @SuppressWarnings("unchecked") var pending=(Map<String,Object>)direct.get("pending");
+        assertEquals(1,((List<?>)pending.get("reviews")).size());
+
+        governance.setEnabled(proposer,community,true);
+        assertEquals(409,status(()->charter.setDirect(proposer,statement("TIME",90))),"ordinary governance on: only by vote");
+        assertEquals("ELECTORATE",charter.overview().get("communityAuthority"));
+        var proposal=governance.proposeCharterChange(proposer,community,statement("TIME",365));
+        UUID proposalId=UUID.fromString(proposal.get("id").toString());
+        @SuppressWarnings("unchecked") var proposed=(Map<String,Object>)charter.overview().get("proposed");
+        assertEquals(1,proposed.get("openVotes"));
+        governance.vote(as(m1),proposalId,"APPROVE"); governance.vote(as(m2),proposalId,"APPROVE"); governance.vote(as(m3),proposalId,"APPROVE");
+        expireVotingWindow(proposalId);
+        governance.execute(proposer,proposalId);
+        var voted=charter.historyBound().getFirst();
+        assertEquals(2,voted.get("version")); assertEquals("ORDINARY_GOVERNANCE",voted.get("decided_via")); assertEquals("TIME",voted.get("initial_convention"));
+        assertEquals(proposalId,voted.get("ordinary_proposal_id"));
+        assertThrows(Exception.class,()->jdbc.update("update stir.community_charter set scope='rewritten afterwards' where tenant_id=?",tenant),"append-only");
     }
 
     @Test void fullLifecycleApprovedProposalPublishesExactlyTheVotedReference() throws Exception {

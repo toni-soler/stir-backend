@@ -28,8 +28,10 @@ public class OrdinaryGovernanceService {
     private final ReferenceService reference;
     private final RetentionService retention;
     private final CreditFloorPolicyService creditFloor;
-    public OrdinaryGovernanceService(JdbcTemplate db, ReferenceService reference, RetentionService retention, CreditFloorPolicyService creditFloor) {
-        this.db=db; this.reference=reference; this.retention=retention; this.creditFloor=creditFloor;
+    private final CommunityCharterService charter;
+    public OrdinaryGovernanceService(JdbcTemplate db, ReferenceService reference, RetentionService retention, CreditFloorPolicyService creditFloor,
+            CommunityCharterService charter) {
+        this.db=db; this.reference=reference; this.retention=retention; this.creditFloor=creditFloor; this.charter=charter;
     }
 
     private Map<String,Object> one(String sql,Object...args) {
@@ -223,6 +225,21 @@ public class OrdinaryGovernanceService {
         return proposal(proposal);
     }
 
+    /** The community's own statement (COMMUNITY_CHARTER.md): community-scoped like retention. */
+    public Map<String,Object> proposeCharterChange(CurrentUser user,UUID community,CommunityCharterService.StatementRequest r) {
+        ReferenceService.requireCommunityAuthority(db,user,community);
+        UUID actor=ReferenceService.actor(user);
+        requireElector(community,actor);
+        charter.validate(r);
+        var payloadMap=new LinkedHashMap<String,Object>();
+        payloadMap.put("scope",r.scope().trim()); payloadMap.put("exclusions",r.exclusions().trim());
+        payloadMap.put("initialConvention",r.initialConvention()); payloadMap.put("conventionNote",r.conventionNote()==null?"":r.conventionNote().trim());
+        payloadMap.put("reviewBy",r.reviewBy().toString());
+        String payload=ReferenceService.canonical(payloadMap);
+        UUID proposal=freezeProposal(user,community,null,"COMMUNITY_CHARTER_CHANGE",null,payload,charter.stateDigest(community));
+        return proposal(proposal);
+    }
+
     // --- Voting ---
     public Map<String,Object> vote(CurrentUser user,UUID proposalId,String choice) {
         ReferenceService.requireBoundCommunity(db,null);
@@ -291,6 +308,8 @@ public class OrdinaryGovernanceService {
             ? retentionPolicyStateDigest((UUID)proposal.get("community_id"))
             : "CREDIT_FLOOR_POLICY_CHANGE".equals(type)
             ? creditFloor.stateDigest((UUID)proposal.get("community_id"))
+            : "COMMUNITY_CHARTER_CHANGE".equals(type)
+            ? charter.stateDigest((UUID)proposal.get("community_id"))
             : policyStateDigest((UUID)proposal.get("definition_id"));
         return !current.equals(proposal.get("reference_state_digest"));
     }
@@ -338,6 +357,12 @@ public class OrdinaryGovernanceService {
             var r=new CreditFloorPolicyService.PolicyRequest((String)payload.get("creditFloorMinor"),
                 java.time.LocalDate.parse((String)payload.get("reviewBy")),(String)payload.get("explanation"));
             result=creditFloor.apply(ReferenceService.actor(user),(UUID)proposal.get("community_id"),r,(UUID)proposal.get("created_by"),
+                "ORDINARY_GOVERNANCE",proposalId);
+        } else if("COMMUNITY_CHARTER_CHANGE".equals(type)) {
+            var payload=ReferenceService.parse((String)proposal.get("payload_json"));
+            var r=new CommunityCharterService.StatementRequest((String)payload.get("scope"),(String)payload.get("exclusions"),
+                (String)payload.get("initialConvention"),(String)payload.get("conventionNote"),java.time.LocalDate.parse((String)payload.get("reviewBy")));
+            result=charter.apply(ReferenceService.actor(user),(UUID)proposal.get("community_id"),r,(UUID)proposal.get("created_by"),
                 "ORDINARY_GOVERNANCE",proposalId);
         } else if("COMMUNITY_SEED_PUBLICATION".equals(type)) {
             var payload=ReferenceService.parse((String)proposal.get("payload_json"));

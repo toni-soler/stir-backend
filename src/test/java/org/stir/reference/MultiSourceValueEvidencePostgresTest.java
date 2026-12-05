@@ -46,7 +46,7 @@ class MultiSourceValueEvidencePostgresTest {
         reference=new ReferenceService(jdbc,independence); consent=new ConsentService(jdbc);
         listingEvidence=new ListingEvidenceAdapter(reference,consent);
         integrity=new MarketIntegrityService(jdbc);
-        var retention=new RetentionService(jdbc,reference); governance=new OrdinaryGovernanceService(jdbc,reference,retention,new CreditFloorPolicyService(jdbc,reference,org.mockito.Mockito.mock(org.stir.economic.EconomicActivationService.class),org.mockito.Mockito.mock(org.stir.economic.OstrisClient.class)));
+        var retention=new RetentionService(jdbc,reference); governance=new OrdinaryGovernanceService(jdbc,reference,retention,new CreditFloorPolicyService(jdbc,reference,org.mockito.Mockito.mock(org.stir.economic.EconomicActivationService.class),org.mockito.Mockito.mock(org.stir.economic.OstrisClient.class)),new CommunityCharterService(jdbc,reference));
         publisher=mock(CurrentUser.class); when(publisher.getUserId()).thenReturn(userId);
         superadmin=mock(CurrentUser.class); when(superadmin.getUserId()).thenReturn(UUID.randomUUID()); when(superadmin.isSuperuser()).thenReturn(true);
         community=UUID.randomUUID();
