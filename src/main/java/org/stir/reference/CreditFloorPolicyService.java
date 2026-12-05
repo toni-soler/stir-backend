@@ -51,7 +51,9 @@ public class CreditFloorPolicyService {
         var constitution = references.constitution(community);
         var fields = ReferenceService.parse((String) constitution.get("canonical_json"));
         int version = ((Number) constitution.get("version")).intValue();
-        if (SevenKeysService.SCHEMA_2.equals(fields.get("schema")))
+        // Version 0 is the initial constitution of a community whose seven keys were never set up: its
+        // bounds are defaults, not a constitutional decision.
+        if (version > 0 && SevenKeysService.SCHEMA_2.equals(fields.get("schema")))
             return new Bounds(new BigInteger((String) fields.get("creditFloorLowestAllowedMinor")), (int) fields.get("creditFloorReviewMaxDays"), version, true);
         return new Bounds(new BigInteger(SevenKeysService.DEFAULT_CREDIT_FLOOR_LOWEST_MINOR), SevenKeysService.DEFAULT_CREDIT_FLOOR_REVIEW_MAX_DAYS, version, false);
     }
