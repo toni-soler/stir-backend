@@ -72,6 +72,12 @@ public class CreditFloorPolicyService {
         return floor;
     }
 
+    /** The tenant's bound community, resolved inside the transaction (RLS needs the tenant set there). */
+    UUID boundCommunity() { return ReferenceService.requireBoundCommunity(db, null); }
+    public Map<String, Object> viewBound() { return view(boundCommunity()); }
+    public List<Map<String, Object>> historyBound() { return history(boundCommunity()); }
+    public Map<String, Object> setDirectBound(CurrentUser user, PolicyRequest r) { return setDirect(user, boundCommunity(), r); }
+
     /** The community authority sets the floor directly; refused once ordinary governance is on. */
     public Map<String, Object> setDirect(CurrentUser user, UUID community, PolicyRequest r) {
         ReferenceService.requireCommunityAuthority(db, user, community);
