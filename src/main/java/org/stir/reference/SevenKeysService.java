@@ -604,7 +604,7 @@ public class SevenKeysService {
         if(openReplacementNotice(authority,id)!=null)
             throw new ResponseStatusException(CONFLICT,"Another controller replacement is already in its notice period");
         var payload=ReferenceService.parse((String)p.get("payload_json"));
-        var guardianEnvelope=execution.resolvedGuardianEnvelope(),possessionEnvelope=execution.resolvedNewKeyEnvelope();
+        var guardianEnvelope=execution.resolvedGuardianEnvelope(); var possessionEnvelope=execution.resolvedNewKeyEnvelope();
         verify((UUID)a.get("guardian_credential_id"),(String)a.get("guardian_credential_type"),(String)a.get("guardian_algorithm"),(String)a.get("guardian_public_key"),
             guardianEnvelope,SevenKeysCrypto.message(SevenKeysCrypto.GUARDIAN_DOMAIN,payload));
         verify(uuid(after.get("newCredentialId")),resolveType((String)after.get("credentialType")),resolveAlgorithm((String)after.get("algorithm")),
