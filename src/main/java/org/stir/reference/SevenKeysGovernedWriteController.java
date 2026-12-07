@@ -46,6 +46,13 @@ public class SevenKeysGovernedWriteController {
     public Object sign(@PathVariable UUID id,@RequestBody SevenKeysService.SignatureInput body) { return service.sign(id,body); }
     @PostMapping("/proposals/{id}/activate") @PreAuthorize("@permissionService.hasPermission('stir.references.read')")
     public Object activate(@PathVariable UUID id,@RequestBody SevenKeysService.ExecutionInput body) { return service.activate(id,body); }
+    /** REPLACE_CONTROLLER: the Guardian's execution signature and the new key's possession proof
+     * start the public notice period; activation is the ordinary /activate once it has elapsed. */
+    @PostMapping("/proposals/{id}/replacement-notice") @PreAuthorize("@permissionService.hasPermission('stir.references.read')")
+    public Object startReplacementNotice(@PathVariable UUID id,@RequestBody SevenKeysService.ExecutionInput body) { return service.startReplacementNotice(id,body); }
+    /** The replaced seat's own suspended credential objects, cancelling the replacement. */
+    @PostMapping("/proposals/{id}/objection") @PreAuthorize("@permissionService.hasPermission('stir.references.read')")
+    public Object object(@PathVariable UUID id,@RequestBody SevenKeysService.ObjectionInput body) { return service.object(id,body); }
     @PostMapping("/{community}/emergency-suspensions") @PreAuthorize("@permissionService.hasPermission('stir.references.read')")
     public Object suspend(@PathVariable UUID community,@RequestBody SevenKeysService.SuspensionInput body) { return service.suspend(community,body); }
 }

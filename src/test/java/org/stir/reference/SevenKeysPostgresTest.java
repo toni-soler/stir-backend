@@ -174,7 +174,10 @@ class SevenKeysPostgresTest {
             new java.math.BigDecimal("0.40"),30,"Attempt protected bypass",false,null,null,null,null)));
         assertEquals(1,refs.currentPolicy(definition).get("version"));
     }
-    @Test void controllerReplacementNeverTrustsClientClaimOfFinality() throws Exception {
+    @Test void controllerReplacementNeverAcceptsAClientClaimOfFinality() throws Exception {
+        // The pre-V29 shape (a client-supplied "final resolution") is not a valid replacement: the
+        // community rule (six other seats + Guardian + notice + right to object) is the only path -
+        // ControllerReplacementPostgresTest covers it.
         bootstrap();
         long sequence=((Number)service.view(community).get("nextSequence")).longValue();
         var at=java.time.Instant.now();
@@ -189,17 +192,9 @@ class SevenKeysPostgresTest {
             "newCredentialId",UUID.randomUUID().toString(),"newPublicKey",publicKey(replacement),
             "controllerId",UUID.randomUUID().toString(),"finalResolutionId",UUID.randomUUID().toString(),
             "finalResolutionDigest","0".repeat(64),"reason","Supposed final result");
-        service.propose(user,community,new SevenKeysService.ProposalInput(id,"REPLACE_CONTROLLER",after,
-            List.of("controllerId","credentialId"),"Claimed final resolution",List.of("case-1")));
-        for(int seat:List.of(1,2,3,5,6,7)) signProposal(id,seat);
-        var payload=ReferenceService.parse((String)service.proposal(id).get("payloadJson"));
-        var execution=new SevenKeysService.ExecutionInput(
-            sign(guardian,SevenKeysCrypto.message(SevenKeysCrypto.GUARDIAN_DOMAIN,payload)),
-            sign(replacement,SevenKeysCrypto.message(SevenKeysCrypto.POSSESSION_DOMAIN,payload)));
-        assertTrue(assertThrows(Exception.class,()->service.activate(id,execution)).getMessage()
-            .contains("FINAL_RESOLUTION_VERIFICATION_UNAVAILABLE"));
+        assertThrows(Exception.class,()->service.propose(user,community,new SevenKeysService.ProposalInput(id,"REPLACE_CONTROLLER",after,
+            List.of("controllerId","credentialId"),"Claimed final resolution",List.of("case-1"))));
         assertEquals("EMERGENCY_SUSPENDED",((List<Map<String,Object>>)service.view(community).get("seats")).get(3).get("status"));
-        assertEquals("PARTIALLY_SIGNED",service.proposal(id).get("state"));
     }
     @Test void fiveOfSixRemainingSeatsCanRemoveGuardianDuringFreeze() throws Exception {
         bootstrap();long sequence=((Number)service.view(community).get("nextSequence")).longValue();

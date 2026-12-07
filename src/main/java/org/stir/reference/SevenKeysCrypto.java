@@ -12,6 +12,9 @@ final class SevenKeysCrypto {
     static final String GUARDIAN_DOMAIN="STIR:MARKET:GUARDIAN:V1";
     static final String POSSESSION_DOMAIN="STIR:MARKET:POSSESSION:V1";
     static final String BOOTSTRAP_DOMAIN="STIR:MARKET:BOOTSTRAP:V1";
+    /** The only thing a suspended seat credential may still sign: an objection to a pending
+     * REPLACE_CONTROLLER proposal that would remove its holder (CREDENTIAL_RECOVERY.md). */
+    static final String OBJECTION_DOMAIN="STIR:MARKET:OBJECTION:V1";
     private static final byte[] PREFIX=HexFormat.of().parseHex("302a300506032b6570032100");
     private SevenKeysCrypto() {}
     static byte[] message(String domain,Map<String,Object> payload) {
