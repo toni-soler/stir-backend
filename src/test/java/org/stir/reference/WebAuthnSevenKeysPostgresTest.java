@@ -91,10 +91,12 @@ class WebAuthnSevenKeysPostgresTest {
         }
         return out.toByteArray();
     }
-    static byte[] authenticatorData(long signCount,boolean uv) throws Exception {
+    static byte[] authenticatorData(long signCount,boolean uv) throws Exception { return authenticatorData(signCount,uv?0x04:0); }
+    /** `extraFlags`: UV 0x04, BE 0x08, BS 0x10 on top of UP. */
+    static byte[] authenticatorData(long signCount,int extraFlags) throws Exception {
         var out=new ByteArrayOutputStream();
         out.write(sha256(RP_ID.getBytes(StandardCharsets.UTF_8)));
-        out.write(0x01|(uv?0x04:0));
+        out.write(0x01|extraFlags);
         out.write((int)(signCount>>24)); out.write((int)(signCount>>16)); out.write((int)(signCount>>8)); out.write((int)signCount);
         return out.toByteArray();
     }
@@ -106,8 +108,11 @@ class WebAuthnSevenKeysPostgresTest {
     /** Builds a real WebAuthn assertion envelope proving possession, for domain-separated `message`,
      * with the given (already-registered) authenticator's private key and reported sign count. */
     static CredentialEnvelope webauthnEnvelope(PrivateKey key,long signCount,byte[] message) throws Exception {
+        return webauthnEnvelope(key,signCount,message,0x04);
+    }
+    static CredentialEnvelope webauthnEnvelope(PrivateKey key,long signCount,byte[] message,int extraFlags) throws Exception {
         byte[] challenge=sha256(message);
-        byte[] authData=authenticatorData(signCount,true);
+        byte[] authData=authenticatorData(signCount,extraFlags);
         String clientDataJsonB64=clientDataJsonB64(challenge);
         byte[] clientDataJsonBytes=Base64.getUrlDecoder().decode(clientDataJsonB64);
         var signed=new ByteArrayOutputStream(); signed.write(authData); signed.write(sha256(clientDataJsonBytes));
@@ -203,6 +208,24 @@ class WebAuthnSevenKeysPostgresTest {
         // that same value (or anything not strictly greater) again must be rejected.
         assertThrows(Exception.class,()->signWebauthn(p,1));
         signWebauthn(p,2); // a real, advancing counter succeeds
+    }
+
+    /** A seat whose authenticator signs without user verification (stolen key, no PIN), or which now
+     * reports itself backed up (it became a synced passkey), does not count - with a clear code. */
+    @Test void aWebauthnSeatSignatureWithoutUserVerificationOrBackedUpDoesNotCount() throws Exception {
+        bootstrap();
+        UUID p=proposal("independenceChecksRequired",false);
+        var payload=ReferenceService.parse((String)service.proposal(p).get("payloadJson"));
+        byte[] message=SevenKeysCrypto.message(SevenKeysCrypto.DOMAIN,payload);
+        var noUv=assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.sign(p,
+            new SevenKeysService.SignatureInput(7,credentials[6],null,webauthnEnvelope(webauthnSeat7Key.getPrivate(),1,message,0))));
+        assertEquals("USER_VERIFICATION_REQUIRED",noUv.getReason());
+        var synced=assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.sign(p,
+            new SevenKeysService.SignatureInput(7,credentials[6],null,webauthnEnvelope(webauthnSeat7Key.getPrivate(),1,message,0x04|0x08|0x10))));
+        assertEquals("SYNCED_CREDENTIAL_NOT_ALLOWED",synced.getReason());
+        assertEquals(0,service.proposal(p).get("signatureCount"));
+        service.sign(p,new SevenKeysService.SignatureInput(7,credentials[6],null,webauthnEnvelope(webauthnSeat7Key.getPrivate(),1,message)));
+        assertEquals(1,service.proposal(p).get("signatureCount"));
     }
 
     @Test void capturedAssertionCannotBeReplayedForADifferentProposal() throws Exception {

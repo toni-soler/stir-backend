@@ -44,9 +44,13 @@ class WebAuthnCryptoTest {
     }
 
     static byte[] authenticatorData(byte[] credentialId, byte[] coseKeyCbor, long signCount, boolean up, boolean uv, boolean at) throws Exception {
+        return authenticatorData(credentialId, coseKeyCbor, signCount, up, uv, at, false, false);
+    }
+    static byte[] authenticatorData(byte[] credentialId, byte[] coseKeyCbor, long signCount, boolean up, boolean uv, boolean at,
+                                    boolean be, boolean bs) throws Exception {
         var out = new ByteArrayOutputStream();
         out.write(sha256(RP_ID.getBytes(StandardCharsets.UTF_8)));
-        int flags = (up ? 0x01 : 0) | (uv ? 0x04 : 0) | (at ? 0x40 : 0);
+        int flags = (up ? 0x01 : 0) | (uv ? 0x04 : 0) | (be ? 0x08 : 0) | (bs ? 0x10 : 0) | (at ? 0x40 : 0);
         out.write(flags);
         out.write((int) (signCount >> 24)); out.write((int) (signCount >> 16)); out.write((int) (signCount >> 8)); out.write((int) signCount);
         if (at) {
@@ -105,7 +109,7 @@ class WebAuthnCryptoTest {
         var envelope = new CredentialEnvelope("WEBAUTHN", "ES256", WebAuthnCrypto.base64url(signature),
             WebAuthnCrypto.base64url(assertClientData), WebAuthnCrypto.base64url(assertAuthData));
         long newSignCount = WebAuthnCrypto.verifyAssertion(registration.coseKeyCbor(), "ES256", envelope,
-            assertChallenge, RP_ID, Set.of(ORIGIN), true, 0);
+            assertChallenge, RP_ID, Set.of(ORIGIN), 0);
         assertEquals(1, newSignCount);
     }
 
@@ -121,7 +125,7 @@ class WebAuthnCryptoTest {
             WebAuthnCrypto.base64url(assertClientData), WebAuthnCrypto.base64url(assertAuthData));
         byte[] expectedDifferentChallenge = sha256("different-payload".getBytes(StandardCharsets.UTF_8));
         assertThrows(IllegalArgumentException.class, () -> WebAuthnCrypto.verifyAssertion(coseKey, "ES256", envelope,
-            expectedDifferentChallenge, RP_ID, Set.of(ORIGIN), true, 0));
+            expectedDifferentChallenge, RP_ID, Set.of(ORIGIN), 0));
     }
 
     @Test void assertionRejectsWrongOrigin() throws Exception {
@@ -135,7 +139,7 @@ class WebAuthnCryptoTest {
         var envelope = new CredentialEnvelope("WEBAUTHN", "ES256", WebAuthnCrypto.base64url(signature),
             WebAuthnCrypto.base64url(assertClientData), WebAuthnCrypto.base64url(assertAuthData));
         assertThrows(IllegalArgumentException.class, () -> WebAuthnCrypto.verifyAssertion(coseKey, "ES256", envelope,
-            challenge, RP_ID, Set.of(ORIGIN), true, 0));
+            challenge, RP_ID, Set.of(ORIGIN), 0));
     }
 
     @Test void assertionRejectsStaleOrClonedSignCounter() throws Exception {
@@ -149,9 +153,9 @@ class WebAuthnCryptoTest {
         var envelope = new CredentialEnvelope("WEBAUTHN", "ES256", WebAuthnCrypto.base64url(signature),
             WebAuthnCrypto.base64url(assertClientData), WebAuthnCrypto.base64url(assertAuthData));
         assertThrows(IllegalArgumentException.class, () -> WebAuthnCrypto.verifyAssertion(coseKey, "ES256", envelope,
-            challenge, RP_ID, Set.of(ORIGIN), true, 5));
+            challenge, RP_ID, Set.of(ORIGIN), 5));
         assertDoesNotThrow(() -> WebAuthnCrypto.verifyAssertion(coseKey, "ES256", envelope,
-            challenge, RP_ID, Set.of(ORIGIN), true, 4));
+            challenge, RP_ID, Set.of(ORIGIN), 4));
     }
 
     @Test void assertionRejectsMissingUserVerificationWhenRequired() throws Exception {
@@ -164,10 +168,10 @@ class WebAuthnCryptoTest {
         byte[] signature = sign(pair.getPrivate(), "SHA256withECDSA", assertAuthData, assertClientData);
         var envelope = new CredentialEnvelope("WEBAUTHN", "ES256", WebAuthnCrypto.base64url(signature),
             WebAuthnCrypto.base64url(assertClientData), WebAuthnCrypto.base64url(assertAuthData));
-        assertThrows(IllegalArgumentException.class, () -> WebAuthnCrypto.verifyAssertion(coseKey, "ES256", envelope,
-            challenge, RP_ID, Set.of(ORIGIN), true, 0));
-        assertDoesNotThrow(() -> WebAuthnCrypto.verifyAssertion(coseKey, "ES256", envelope,
-            challenge, RP_ID, Set.of(ORIGIN), false, 0));
+        // User verification is always required for a seat/Guardian credential - there is no opt-out.
+        var refused = assertThrows(WebAuthnCrypto.PolicyViolation.class, () -> WebAuthnCrypto.verifyAssertion(coseKey, "ES256", envelope,
+            challenge, RP_ID, Set.of(ORIGIN), 0));
+        assertEquals("USER_VERIFICATION_REQUIRED", refused.code);
     }
 
     @Test void registrationRejectsNonNoneAttestationFormat() throws Exception {
@@ -211,7 +215,58 @@ class WebAuthnCryptoTest {
         byte[] signature = signer.sign();
         var envelope = new CredentialEnvelope("WEBAUTHN", "EdDSA", WebAuthnCrypto.base64url(signature),
             WebAuthnCrypto.base64url(assertClientData), WebAuthnCrypto.base64url(assertAuthData));
-        long newSignCount = WebAuthnCrypto.verifyAssertion(out.toByteArray(), "EdDSA", envelope, challenge, RP_ID, Set.of(ORIGIN), true, 0);
+        long newSignCount = WebAuthnCrypto.verifyAssertion(out.toByteArray(), "EdDSA", envelope, challenge, RP_ID, Set.of(ORIGIN), 0);
         assertEquals(1, newSignCount);
+    }
+
+    /** Registration policy for seats and the Guardian: UP and UV required, and no synced passkey
+     * (Backup Eligible or Backup State set) - a device-bound authenticator or hardware key only. */
+    @Test void registrationRequiresUserPresenceVerificationAndADeviceBoundCredential() throws Exception {
+        var kp = KeyPairGenerator.getInstance("EC"); kp.initialize(new ECGenParameterSpec("secp256r1"));
+        var pair = kp.generateKeyPair();
+        byte[] credentialId = "cred-policy".getBytes(StandardCharsets.UTF_8);
+        byte[] coseKey = coseKeyEc2((ECPublicKey) pair.getPublic());
+        byte[] challenge = "reg-challenge-policy".getBytes(StandardCharsets.UTF_8);
+        byte[] clientData = clientDataJson("webauthn.create", challenge, ORIGIN);
+        Object[][] cases = {
+            {false, true, false, false, "USER_PRESENCE_REQUIRED"},
+            {true, false, false, false, "USER_VERIFICATION_REQUIRED"},
+            {true, true, true, false, "SYNCED_CREDENTIAL_NOT_ALLOWED"},
+            {true, true, true, true, "SYNCED_CREDENTIAL_NOT_ALLOWED"},
+            {true, true, false, true, "SYNCED_CREDENTIAL_NOT_ALLOWED"},
+        };
+        for (Object[] c : cases) {
+            byte[] authData = authenticatorData(credentialId, coseKey, 0, (boolean) c[0], (boolean) c[1], true, (boolean) c[2], (boolean) c[3]);
+            var refused = assertThrows(WebAuthnCrypto.PolicyViolation.class, () -> WebAuthnCrypto.verifyRegistration(
+                attestationObjectNone(authData), clientData, challenge, RP_ID, Set.of(ORIGIN)));
+            assertEquals(c[4], refused.code);
+        }
+        byte[] deviceBound = authenticatorData(credentialId, coseKey, 0, true, true, true, false, false);
+        assertDoesNotThrow(() -> WebAuthnCrypto.verifyRegistration(attestationObjectNone(deviceBound), clientData, challenge, RP_ID, Set.of(ORIGIN)));
+    }
+
+    /** A credential that was device-bound at registration but later reports itself backed up
+     * (synced) stops counting; an assertion without UP is refused too. */
+    @Test void assertionRefusesABackedUpCredentialAndMissingPresence() throws Exception {
+        var kp = KeyPairGenerator.getInstance("EC"); kp.initialize(new ECGenParameterSpec("secp256r1"));
+        var pair = kp.generateKeyPair();
+        byte[] coseKey = coseKeyEc2((ECPublicKey) pair.getPublic());
+        byte[] challenge = sha256("payload-bs".getBytes(StandardCharsets.UTF_8));
+        byte[] assertClientData = clientDataJson("webauthn.get", challenge, ORIGIN);
+        Object[][] cases = {
+            {false, true, false, false, "USER_PRESENCE_REQUIRED"},
+            {true, true, true, true, "SYNCED_CREDENTIAL_NOT_ALLOWED"},
+            {true, true, false, true, "SYNCED_CREDENTIAL_NOT_ALLOWED"},
+            {true, true, true, false, "SYNCED_CREDENTIAL_NOT_ALLOWED"},
+        };
+        for (Object[] c : cases) {
+            byte[] authData = authenticatorData(null, null, 1, (boolean) c[0], (boolean) c[1], false, (boolean) c[2], (boolean) c[3]);
+            byte[] signature = sign(pair.getPrivate(), "SHA256withECDSA", authData, assertClientData);
+            var envelope = new CredentialEnvelope("WEBAUTHN", "ES256", WebAuthnCrypto.base64url(signature),
+                WebAuthnCrypto.base64url(assertClientData), WebAuthnCrypto.base64url(authData));
+            var refused = assertThrows(WebAuthnCrypto.PolicyViolation.class, () -> WebAuthnCrypto.verifyAssertion(coseKey, "ES256", envelope,
+                challenge, RP_ID, Set.of(ORIGIN), 0));
+            assertEquals(c[4], refused.code);
+        }
     }
 }

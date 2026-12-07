@@ -66,15 +66,17 @@ public class SevenKeysService {
             if ("WEBAUTHN".equals(envelope.credentialType())) {
                 var material = webauthn.credentialFor(credentialId);
                 byte[] coseKeyCbor = WebAuthnCrypto.decodeBase64url(publicKey, "publicKey");
-                boolean requireUv = Boolean.TRUE.equals(material.get("user_verification_required"));
+                // User verification and device-bound (non-synced) custody are required for every
+                // seat/Guardian assertion, regardless of what was recorded at registration.
                 long minSignCount = consumeReplayProtection ? ((Number) material.get("sign_count")).longValue() : 0;
                 long newSignCount = WebAuthnCrypto.verifyAssertion(coseKeyCbor, resolveAlgorithm(algorithm), envelope,
-                    WebAuthnCrypto.sha256(message), webauthn.rpId(), webauthn.allowedOrigins(), requireUv, minSignCount);
+                    WebAuthnCrypto.sha256(message), webauthn.rpId(), webauthn.allowedOrigins(), minSignCount);
                 if (consumeReplayProtection) webauthn.recordSignCount(credentialId, newSignCount);
             } else {
                 SevenKeysCrypto.requireSignature(publicKey, envelope.signature(), message);
             }
-        } catch (IllegalArgumentException e) { throw new ResponseStatusException(BAD_REQUEST, "Invalid constitutional signature"); }
+        } catch (WebAuthnCrypto.PolicyViolation e) { throw new ResponseStatusException(BAD_REQUEST, e.code); }
+        catch (IllegalArgumentException e) { throw new ResponseStatusException(BAD_REQUEST, "Invalid constitutional signature"); }
     }
     private void verify(UUID credentialId, String credentialType, String algorithm, String publicKey,
                          CredentialEnvelope envelope, byte[] message) {
