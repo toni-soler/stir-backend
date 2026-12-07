@@ -364,9 +364,9 @@ class ControllerReplacementPostgresTest {
         service.startReplacementNotice(id,execution(id,incoming));
         jdbc.execute("set local role idax_app");
         var sp=connection.setSavepoint();
-        var e=assertThrows(Exception.class,()->jdbc.update("insert into stir.constitutional_replacement_objection values (?,?,?,?,4,?,'x',null,null,now())",
+        var e=assertThrows(org.springframework.dao.DataAccessException.class,()->jdbc.update("insert into stir.constitutional_replacement_objection values (?,?,?,?,4,?,'x',null,null,now())",
             UUID.randomUUID(),tenant,authority,id,credentials[3]));
-        assertTrue(e.getMessage().contains("permission denied"),e.getMessage());
+        assertEquals("42501",((SQLException)e.getMostSpecificCause()).getSQLState(),"insufficient privilege, not some other failure");
         connection.rollback(sp);
         assertEquals(1,jdbc.queryForObject("select count(*) from stir.constitutional_replacement_notice",Integer.class));
         jdbc.execute("set local role idax_governed_verifier");
