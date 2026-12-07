@@ -27,6 +27,10 @@ public class SevenKeysController {
     public Object proposals(@PathVariable UUID community) { return service.publicProposals(community); }
     @GetMapping("/proposals/{id}") @PreAuthorize("@permissionService.hasPermission('stir.references.read')")
     public Object proposal(@PathVariable UUID id) { return service.publicProposal(id); }
+    /** What the replaced seat's own credential signs to object to a controller replacement. Readable
+     * by any member: the holder being replaced may hold no publisher role at all. */
+    @GetMapping("/proposals/{id}/objection-payload") @PreAuthorize("@permissionService.hasPermission('stir.references.read')")
+    public Object objectionPayload(@PathVariable UUID id) { return service.objectionPayload(id); }
     @GetMapping("/proposals/{id}/signing-payload") @PreAuthorize("@permissionService.hasPermission('stir.references.publish')")
     public Object signingPayload(@PathVariable UUID id) { return service.proposal(id); }
 }

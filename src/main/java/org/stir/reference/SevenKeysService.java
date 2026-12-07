@@ -2,8 +2,11 @@ package org.stir.reference;
 
 import es.idynamicsax.idax.security.CurrentUser;
 import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -21,7 +24,21 @@ import static org.springframework.http.HttpStatus.*;
 public class SevenKeysService {
     private final JdbcTemplate db;
     private final WebAuthnCredentialService webauthn;
-    public SevenKeysService(JdbcTemplate db, WebAuthnCredentialService webauthn) { this.db = db; this.webauthn = webauthn; }
+    /** Only the controller-replacement notice period reads this clock, so tests can let seven days
+     * pass without waiting; production always uses the system clock. */
+    private final Clock clock;
+    @Autowired
+    public SevenKeysService(JdbcTemplate db, WebAuthnCredentialService webauthn) { this(db, webauthn, Clock.systemUTC()); }
+    SevenKeysService(JdbcTemplate db, WebAuthnCredentialService webauthn, Clock clock) { this.db = db; this.webauthn = webauthn; this.clock = clock; }
+
+    /** The public notice period between a REPLACE_CONTROLLER proposal being fully signed (six other
+     * seats, Guardian execution, new-key possession) and the earliest moment it can be activated.
+     * A documented code constant, deliberately not a constitutional field: adding one would need a
+     * constitution schema 3 across the backend, the audit verifier and the amendment UI, and a
+     * shorter notice would only ever weaken the replaced holder's right to object. Every signer
+     * still sees it, because the proposal's signed `after` carries `noticePeriodDays` and the
+     * server refuses any other value. */
+    static final int CONTROLLER_REPLACEMENT_NOTICE_DAYS = 7;
 
     private static final String LEGACY_TYPE = "SOFTWARE_ED25519", LEGACY_ALGORITHM = "Ed25519";
     private static String resolveType(String credentialType) { return credentialType == null ? LEGACY_TYPE : credentialType; }
@@ -49,15 +66,17 @@ public class SevenKeysService {
             if ("WEBAUTHN".equals(envelope.credentialType())) {
                 var material = webauthn.credentialFor(credentialId);
                 byte[] coseKeyCbor = WebAuthnCrypto.decodeBase64url(publicKey, "publicKey");
-                boolean requireUv = Boolean.TRUE.equals(material.get("user_verification_required"));
+                // User verification and device-bound (non-synced) custody are required for every
+                // seat/Guardian assertion, regardless of what was recorded at registration.
                 long minSignCount = consumeReplayProtection ? ((Number) material.get("sign_count")).longValue() : 0;
                 long newSignCount = WebAuthnCrypto.verifyAssertion(coseKeyCbor, resolveAlgorithm(algorithm), envelope,
-                    WebAuthnCrypto.sha256(message), webauthn.rpId(), webauthn.allowedOrigins(), requireUv, minSignCount);
+                    WebAuthnCrypto.sha256(message), webauthn.rpId(), webauthn.allowedOrigins(), minSignCount);
                 if (consumeReplayProtection) webauthn.recordSignCount(credentialId, newSignCount);
             } else {
                 SevenKeysCrypto.requireSignature(publicKey, envelope.signature(), message);
             }
-        } catch (IllegalArgumentException e) { throw new ResponseStatusException(BAD_REQUEST, "Invalid constitutional signature"); }
+        } catch (WebAuthnCrypto.PolicyViolation e) { throw new ResponseStatusException(BAD_REQUEST, e.code); }
+        catch (IllegalArgumentException e) { throw new ResponseStatusException(BAD_REQUEST, "Invalid constitutional signature"); }
     }
     private void verify(UUID credentialId, String credentialType, String algorithm, String publicKey,
                          CredentialEnvelope envelope, byte[] message) {
@@ -104,6 +123,12 @@ public class SevenKeysService {
             this(seatOrdinal, credentialId, expectedSequence, declaredAt, reasonCode, evidenceRefs, guardianSignature, null);
         }
         CredentialEnvelope envelope() { return CredentialEnvelope.of(guardianSignature, guardianEnvelope); }
+    }
+    /** The replaced seat's own objection: its (suspended) credential signs
+     * {@link #objectionPayload} in the OBJECTION domain. */
+    public record ObjectionInput(UUID credentialId, String signatureBase64url, CredentialEnvelope credentialEnvelope) {
+        public ObjectionInput(UUID credentialId, String signatureBase64url) { this(credentialId, signatureBase64url, null); }
+        CredentialEnvelope envelope() { return CredentialEnvelope.of(signatureBase64url, credentialEnvelope); }
     }
 
     static final String SCHEMA_1="STIR-MARKET-CONSTITUTION-1", SCHEMA_2="STIR-MARKET-CONSTITUTION-2";
@@ -317,13 +342,57 @@ public class SevenKeysService {
                !requiredKeysWithOptionalCredentialType(after.keySet(),required))
                 throw new ResponseStatusException(BAD_REQUEST,"Rotation must preserve controller and carry continuity evidence");
         } else {
-            var required=new HashSet<>(base); required.addAll(Set.of("finalResolutionId","finalResolutionDigest","reason"));
+            // REPLACE_CONTROLLER: a different person takes the seat. The signed `after` names the old
+            // controller (so six signers see whom they remove), the new controller, the evidence and
+            // the notice period itself.
+            var required=new HashSet<>(base); required.addAll(Set.of("oldControllerId","replacementEvidenceRefs","reason","noticePeriodDays"));
             if(!requiredKeysWithOptionalCredentialType(after.keySet(),required) ||
-               s.get("controller_id").toString().equals(after.get("controllerId")))
-                throw new ResponseStatusException(BAD_REQUEST,"Replacement needs a different controller and final resolution");
+               !s.get("controller_id").toString().equals(after.get("oldControllerId")) ||
+               !(after.get("controllerId") instanceof String newController) ||
+               s.get("controller_id").toString().equals(newController) ||
+               !(after.get("replacementEvidenceRefs") instanceof List<?> refs) || refs.isEmpty() ||
+               !(after.get("reason") instanceof String why) || why.isBlank() ||
+               !Integer.valueOf(CONTROLLER_REPLACEMENT_NOTICE_DAYS).equals(after.get("noticePeriodDays")))
+                throw new ResponseStatusException(BAD_REQUEST,"Replacement needs the old controller, a different new controller, evidence and the "+
+                    CONTROLLER_REPLACEMENT_NOTICE_DAYS+"-day notice period");
+            uuid(newController);
+            requireReplacementTargets(authority,after);
+            if(openReplacementNotice(authority,null)!=null)
+                throw new ResponseStatusException(CONFLICT,"Another controller replacement is already in its notice period");
         }
         if(!"EMERGENCY_SUSPENDED".equals(s.get("status")))
             throw new ResponseStatusException(CONFLICT,"Seat must first be suspended");
+    }
+    /** The incoming controller must not already hold a seat, and the incoming credential/public key
+     * must never have served this authority (any seat, any time) nor be the Guardian's key. */
+    private void requireReplacementTargets(UUID authority,Map<String,Object> after) {
+        var a=authorityById(authority,false);
+        if(!db.queryForList("select ordinal from stir.constitutional_seat where tenant_id=? and authority_id=? and controller_id=?",
+            ReferenceService.tenant(),authority,uuid(after.get("controllerId"))).isEmpty())
+            throw new ResponseStatusException(CONFLICT,"The new controller already holds a seat");
+        if(!db.queryForList("select id from stir.constitutional_credential_history where tenant_id=? and authority_id=? and credential_id=?",
+            ReferenceService.tenant(),authority,uuid(after.get("newCredentialId"))).isEmpty())
+            throw new ResponseStatusException(CONFLICT,"Credential was already used");
+        if(!db.queryForList("select id from stir.constitutional_credential_history where tenant_id=? and authority_id=? and public_key=?",
+            ReferenceService.tenant(),authority,after.get("newPublicKey")).isEmpty() ||
+            Objects.equals(after.get("newPublicKey"),a.get("guardian_public_key")))
+            throw new ResponseStatusException(CONFLICT,"Public key already belongs to the authority");
+    }
+    private static UUID uuid(Object value) {
+        try { return UUID.fromString((String)value); }
+        catch(RuntimeException e) { throw new ResponseStatusException(BAD_REQUEST,"Invalid identifier"); }
+    }
+    /** The REPLACE_CONTROLLER proposal of this authority, other than `except`, that is in its notice
+     * period right now (started, not objected, not activated) - or null. At most one may exist. */
+    private UUID openReplacementNotice(UUID authority,UUID except) {
+        var open=db.queryForList("""
+            select n.proposal_id from stir.constitutional_replacement_notice n
+            where n.tenant_id=? and n.authority_id=?
+              and not exists (select 1 from stir.constitutional_replacement_objection o where o.tenant_id=n.tenant_id and o.proposal_id=n.proposal_id)
+              and not exists (select 1 from stir.market_governance_event e where e.tenant_id=n.tenant_id and e.authority_id=n.authority_id
+                              and e.event_type='CONTROLLER_REPLACED' and e.payload_json like '%'||n.proposal_id::text||'%')
+            """,ReferenceService.tenant(),authority);
+        return open.stream().map(r->(UUID)r.get("proposal_id")).filter(id->!id.equals(except)).findFirst().orElse(null);
     }
     public Map<String,Object> proposal(UUID id) {
         var p=one("select * from stir.constitutional_proposal where tenant_id=? and id=?",ReferenceService.tenant(),id);
@@ -336,15 +405,44 @@ public class SevenKeysService {
         result.put("payloadJson",p.get("payload_json")); result.put("payloadDigest",p.get("payload_digest"));
         result.put("beforeDigest",p.get("before_digest")); result.put("afterDigest",p.get("after_digest"));
         result.put("signatures",sig); result.put("signatureCount",sig.size()); result.put("required",required((String)p.get("action_type")));
-        result.put("state",activated?"ACTIVATED":sig.isEmpty()?"PROPOSED":"PARTIALLY_SIGNED");
+        String state=activated?"ACTIVATED":sig.isEmpty()?"PROPOSED":"PARTIALLY_SIGNED";
+        if("REPLACE_CONTROLLER".equals(p.get("action_type"))) {
+            var notice=replacementNotice(id); var objection=replacementObjection(id);
+            var after=ReferenceService.parse((String)p.get("after_json"));
+            var replacement=new LinkedHashMap<String,Object>();
+            replacement.put("affectedSeat",after.get("affectedSeat"));
+            replacement.put("oldControllerId",after.get("oldControllerId"));
+            replacement.put("newControllerId",after.get("controllerId"));
+            replacement.put("noticePeriodDays",after.get("noticePeriodDays"));
+            replacement.put("noticeStartedAt",notice==null?null:instant(notice.get("notice_started_at")).toString());
+            replacement.put("noticeEndsAt",notice==null?null:instant(notice.get("notice_ends_at")).toString());
+            replacement.put("noticeElapsed",notice!=null && !clock.instant().isBefore(instant(notice.get("notice_ends_at"))));
+            replacement.put("objectedAt",objection==null?null:instant(objection.get("objected_at")).toString());
+            result.put("replacement",replacement);
+            if(!activated) state=objection!=null?"OBJECTED":notice!=null?"NOTICE_PERIOD":state;
+        }
+        result.put("state",state);
         return result;
+    }
+    private static Instant instant(Object value) {
+        return value instanceof Timestamp t?t.toInstant():value instanceof java.time.OffsetDateTime o?o.toInstant():(Instant)value;
+    }
+    private Map<String,Object> replacementNotice(UUID proposal) {
+        var rows=db.queryForList("select * from stir.constitutional_replacement_notice where tenant_id=? and proposal_id=?",ReferenceService.tenant(),proposal);
+        return rows.isEmpty()?null:rows.getFirst();
+    }
+    private Map<String,Object> replacementObjection(UUID proposal) {
+        var rows=db.queryForList("select * from stir.constitutional_replacement_objection where tenant_id=? and proposal_id=?",ReferenceService.tenant(),proposal);
+        return rows.isEmpty()?null:rows.getFirst();
     }
     public Map<String,Object> publicProposal(UUID id) {
         var full=new LinkedHashMap<>(proposal(id));
         full.remove("payloadJson");
         var row=one("select action_type,reason,after_json,affected_fields_json from stir.constitutional_proposal where tenant_id=? and id=?",
             ReferenceService.tenant(),id);
-        if(Set.of("AMEND_CONSTITUTION","REMOVE_GUARDIAN","APPOINT_GUARDIAN").contains(row.get("action_type")))
+        // A controller replacement is a public notice: its reason is shown to everyone so the
+        // community (and the holder being replaced) can see why; private evidence references are not.
+        if(Set.of("AMEND_CONSTITUTION","REMOVE_GUARDIAN","APPOINT_GUARDIAN","REPLACE_CONTROLLER").contains(row.get("action_type")))
             full.put("reason",row.get("reason"));
         if("AMEND_CONSTITUTION".equals(row.get("action_type"))) {
             full.put("after",ReferenceService.parse((String)row.get("after_json")));
@@ -370,6 +468,7 @@ public class SevenKeysService {
             var after=ReferenceService.parse((String)p.get("after_json"));
             if(((Number)after.get("affectedSeat")).intValue()==input.seatOrdinal())
                 throw new ResponseStatusException(CONFLICT,"Affected seat cannot sign its own recovery");
+            if(replacementObjection(id)!=null) throw new ResponseStatusException(CONFLICT,"CONTROLLER_REPLACEMENT_OBJECTED");
         }
         verify((UUID)s.get("credential_id"),(String)s.get("credential_type"),(String)s.get("algorithm"),(String)s.get("public_key"),
             input.envelope(),SevenKeysCrypto.message(SevenKeysCrypto.DOMAIN,ReferenceService.parse((String)p.get("payload_json"))));
@@ -392,6 +491,9 @@ public class SevenKeysService {
         UUID authority=(UUID)p.get("authority_id"); var a=authorityById(authority,true);
         if("ACTIVATED".equals(proposal(id).get("state"))) throw new ResponseStatusException(CONFLICT,"Already activated");
         String action=(String)p.get("action_type");
+        // A controller replacement collected its Guardian and new-key signatures when its notice
+        // period started; activation takes no new signature and re-checks everything instead.
+        if("REPLACE_CONTROLLER".equals(action)) return activateReplacement(id,p,a);
         if(!p.get("before_digest").equals(constitution((UUID)p.get("community_id")).get("digest_sha256")))
             throw new ResponseStatusException(CONFLICT,"Constitution changed; proposal is stale");
         if(frozen(authority) && !Set.of("REMOVE_GUARDIAN","ROTATE_CREDENTIAL","REPLACE_CONTROLLER").contains(action))
@@ -438,8 +540,6 @@ public class SevenKeysService {
             UUID newCredential=UUID.fromString((String)after.get("newCredentialId"));
             verify(newCredential,newType,newAlgorithm,(String)after.get("newPublicKey"),
                 execution.resolvedNewKeyEnvelope(),SevenKeysCrypto.message(SevenKeysCrypto.POSSESSION_DOMAIN,ReferenceService.parse((String)p.get("payload_json"))));
-            if("REPLACE_CONTROLLER".equals(action))
-                throw new ResponseStatusException(CONFLICT,"FINAL_RESOLUTION_VERIFICATION_UNAVAILABLE");
             if(!db.queryForList("select id from stir.constitutional_credential_history where tenant_id=? and authority_id=? and credential_id=?",
                 ReferenceService.tenant(),authority,newCredential).isEmpty())
                 throw new ResponseStatusException(CONFLICT,"Credential was already used");
@@ -459,6 +559,155 @@ public class SevenKeysService {
                 "oldCredentialId",old.get("credential_id").toString(),"newCredentialId",newCredential.toString()));
         }
         event(authority,next(authority),"ACTIVATED",Map.of("proposalId",id.toString(),"actionType",action));
+        return proposal(id);
+    }
+    /** Everything a REPLACE_CONTROLLER must still satisfy both when its notice period starts and
+     * again when it is activated: unchanged constitution, the named seat still suspended with the
+     * named old controller and credential, an active Guardian, exactly the six OTHER seats' valid
+     * signatures from credentials that are still active, and an incoming controller/credential that
+     * is still unused. Returns the proposal's `after`. */
+    private Map<String,Object> requireReplacementReady(UUID id,Map<String,Object> p,Map<String,Object> a) {
+        UUID authority=(UUID)p.get("authority_id");
+        if(!p.get("before_digest").equals(constitution((UUID)p.get("community_id")).get("digest_sha256")))
+            throw new ResponseStatusException(CONFLICT,"Constitution changed; proposal is stale");
+        if(replacementObjection(id)!=null) throw new ResponseStatusException(CONFLICT,"CONTROLLER_REPLACEMENT_OBJECTED");
+        var after=ReferenceService.parse((String)p.get("after_json"));
+        int ordinal=((Number)after.get("affectedSeat")).intValue(); var old=seat(authority,ordinal);
+        if(!"EMERGENCY_SUSPENDED".equals(old.get("status")) || !old.get("credential_id").toString().equals(after.get("oldCredentialId")) ||
+           !old.get("controller_id").toString().equals(after.get("oldControllerId")))
+            throw new ResponseStatusException(CONFLICT,"The seat is no longer suspended with the named controller and credential");
+        if(!"ACTIVE".equals(a.get("guardian_status"))) throw new ResponseStatusException(CONFLICT,"Replacement requires an active Guardian");
+        var signatures=db.queryForList("select seat_ordinal,credential_id,signature_base64url,client_data_json,authenticator_data from stir.constitutional_signature where tenant_id=? and proposal_id=?",ReferenceService.tenant(),id);
+        if(signatures.size()!=6) throw new ResponseStatusException(CONFLICT,"Replacement requires all six other active seats");
+        byte[] message=SevenKeysCrypto.message(SevenKeysCrypto.DOMAIN,ReferenceService.parse((String)p.get("payload_json")));
+        for(var sig:signatures) {
+            var s=seat(authority,(int)sig.get("seat_ordinal"));
+            if((int)sig.get("seat_ordinal")==ordinal || !"ACTIVE".equals(s.get("status")) || !s.get("credential_id").equals(sig.get("credential_id")))
+                throw new ResponseStatusException(CONFLICT,"A signing credential was revoked or suspended");
+            var envelope=new CredentialEnvelope((String)s.get("credential_type"),(String)s.get("algorithm"),
+                (String)sig.get("signature_base64url"),(String)sig.get("client_data_json"),(String)sig.get("authenticator_data"));
+            verify((UUID)s.get("credential_id"),(String)s.get("credential_type"),(String)s.get("algorithm"),(String)s.get("public_key"),envelope,message,false);
+        }
+        requireReplacementTargets(authority,after);
+        return after;
+    }
+    /** Starts the public notice period of a fully signed REPLACE_CONTROLLER: six other seats already
+     * signed; here the active Guardian signs the exact proposal in its execution domain and the new
+     * key proves possession in its own domain. Neither signature can alter the payload or stand in
+     * for a missing seat. Both envelopes are kept and re-verified at activation. */
+    public Map<String,Object> startReplacementNotice(UUID id,ExecutionInput execution) {
+        var p=one("select * from stir.constitutional_proposal where tenant_id=? and id=?",ReferenceService.tenant(),id);
+        if(!"REPLACE_CONTROLLER".equals(p.get("action_type"))) throw new ResponseStatusException(BAD_REQUEST,"Only a controller replacement has a notice period");
+        UUID authority=(UUID)p.get("authority_id"); var a=authorityById(authority,true);
+        if(!Set.of("PROPOSED","PARTIALLY_SIGNED").contains(proposal(id).get("state")))
+            throw new ResponseStatusException(CONFLICT,"Notice period already started, objected or activated");
+        if(execution==null) throw new ResponseStatusException(BAD_REQUEST,"Missing signature");
+        var after=requireReplacementReady(id,p,a);
+        if(openReplacementNotice(authority,id)!=null)
+            throw new ResponseStatusException(CONFLICT,"Another controller replacement is already in its notice period");
+        var payload=ReferenceService.parse((String)p.get("payload_json"));
+        var guardianEnvelope=execution.resolvedGuardianEnvelope(); var possessionEnvelope=execution.resolvedNewKeyEnvelope();
+        verify((UUID)a.get("guardian_credential_id"),(String)a.get("guardian_credential_type"),(String)a.get("guardian_algorithm"),(String)a.get("guardian_public_key"),
+            guardianEnvelope,SevenKeysCrypto.message(SevenKeysCrypto.GUARDIAN_DOMAIN,payload));
+        verify(uuid(after.get("newCredentialId")),resolveType((String)after.get("credentialType")),resolveAlgorithm((String)after.get("algorithm")),
+            (String)after.get("newPublicKey"),possessionEnvelope,SevenKeysCrypto.message(SevenKeysCrypto.POSSESSION_DOMAIN,payload));
+        Instant start=clock.instant(), end=start.plus(Duration.ofDays(CONTROLLER_REPLACEMENT_NOTICE_DAYS));
+        db.update("insert into stir.constitutional_replacement_notice values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",UUID.randomUUID(),
+            ReferenceService.tenant(),authority,id,((Number)after.get("affectedSeat")).intValue(),a.get("guardian_credential_id"),
+            guardianEnvelope.signature(),guardianEnvelope.clientDataJson(),guardianEnvelope.authenticatorData(),
+            possessionEnvelope.signature(),possessionEnvelope.clientDataJson(),possessionEnvelope.authenticatorData(),
+            Timestamp.from(start),Timestamp.from(end));
+        var event=new LinkedHashMap<String,Object>();
+        event.put("proposalId",id.toString()); event.put("seat",after.get("affectedSeat"));
+        event.put("oldControllerId",after.get("oldControllerId")); event.put("newControllerId",after.get("controllerId"));
+        event.put("noticeStartedAt",start.toString()); event.put("noticeEndsAt",end.toString());
+        event(authority,next(authority),"CONTROLLER_REPLACEMENT_NOTICE_STARTED",event);
+        return proposal(id);
+    }
+    /** The exact JCS object the replaced seat's own (suspended) credential signs, in the OBJECTION
+     * domain, to cancel a REPLACE_CONTROLLER proposal. It names the proposal and its payload
+     * digest, so it cannot be replayed onto another proposal, authority, community or tenant. */
+    static Map<String,Object> objectionPayload(UUID tenant,Map<String,Object> p) {
+        var after=ReferenceService.parse((String)p.get("after_json"));
+        var payload=new LinkedHashMap<String,Object>();
+        payload.put("format","STIR-CONTROLLER-REPLACEMENT-OBJECTION-1"); payload.put("tenantId",tenant.toString());
+        payload.put("communityId",p.get("community_id").toString()); payload.put("authorityId",p.get("authority_id").toString());
+        payload.put("proposalId",p.get("id").toString()); payload.put("proposalPayloadDigest",p.get("payload_digest"));
+        payload.put("seat",((Number)after.get("affectedSeat")).intValue()); payload.put("credentialId",after.get("oldCredentialId"));
+        return payload;
+    }
+    public Map<String,Object> objectionPayload(UUID id) {
+        var p=one("select * from stir.constitutional_proposal where tenant_id=? and id=?",ReferenceService.tenant(),id);
+        if(!"REPLACE_CONTROLLER".equals(p.get("action_type"))) throw new ResponseStatusException(BAD_REQUEST,"Only a controller replacement can be objected to");
+        var result=new LinkedHashMap<String,Object>();
+        result.put("domain",SevenKeysCrypto.OBJECTION_DOMAIN);
+        result.put("payloadJson",ReferenceService.canonical(objectionPayload(ReferenceService.tenant(),p)));
+        return result;
+    }
+    /** The replaced holder's objection: the one signature a suspended seat credential can still
+     * give. Accepted from the moment the replacement is proposed until its notice period ends;
+     * it cancels that proposal permanently (a new proposal would start over, notice included). */
+    public Map<String,Object> object(UUID id,ObjectionInput input) {
+        var p=one("select * from stir.constitutional_proposal where tenant_id=? and id=?",ReferenceService.tenant(),id);
+        if(!"REPLACE_CONTROLLER".equals(p.get("action_type"))) throw new ResponseStatusException(BAD_REQUEST,"Only a controller replacement can be objected to");
+        UUID authority=(UUID)p.get("authority_id"); authorityById(authority,true);
+        String state=(String)proposal(id).get("state");
+        if("ACTIVATED".equals(state) || "OBJECTED".equals(state)) throw new ResponseStatusException(CONFLICT,"Proposal is no longer open to objection");
+        var notice=replacementNotice(id);
+        if(notice!=null && !clock.instant().isBefore(instant(notice.get("notice_ends_at"))))
+            throw new ResponseStatusException(CONFLICT,"NOTICE_PERIOD_ENDED");
+        var after=ReferenceService.parse((String)p.get("after_json"));
+        int ordinal=((Number)after.get("affectedSeat")).intValue(); var s=seat(authority,ordinal);
+        if(input==null || input.credentialId()==null || !"EMERGENCY_SUSPENDED".equals(s.get("status")) ||
+           !s.get("credential_id").equals(input.credentialId()) || !input.credentialId().toString().equals(after.get("oldCredentialId")))
+            throw new ResponseStatusException(CONFLICT,"Only the replaced seat's own credential may object");
+        var envelope=input.envelope();
+        verify((UUID)s.get("credential_id"),(String)s.get("credential_type"),(String)s.get("algorithm"),(String)s.get("public_key"),
+            envelope,SevenKeysCrypto.message(SevenKeysCrypto.OBJECTION_DOMAIN,objectionPayload(ReferenceService.tenant(),p)));
+        db.update("insert into stir.constitutional_replacement_objection values (?,?,?,?,?,?,?,?,?,?)",UUID.randomUUID(),
+            ReferenceService.tenant(),authority,id,ordinal,input.credentialId(),envelope.signature(),envelope.clientDataJson(),
+            envelope.authenticatorData(),Timestamp.from(clock.instant()));
+        event(authority,next(authority),"CONTROLLER_REPLACEMENT_OBJECTED",Map.of("proposalId",id.toString(),"seat",ordinal,
+            "credentialId",input.credentialId().toString()));
+        return proposal(id);
+    }
+    private Map<String,Object> activateReplacement(UUID id,Map<String,Object> p,Map<String,Object> a) {
+        UUID authority=(UUID)p.get("authority_id");
+        var notice=replacementNotice(id);
+        if(notice==null) throw new ResponseStatusException(CONFLICT,"NOTICE_PERIOD_NOT_STARTED");
+        var after=requireReplacementReady(id,p,a);
+        if(clock.instant().isBefore(instant(notice.get("notice_ends_at")))) throw new ResponseStatusException(CONFLICT,"NOTICE_PERIOD_NOT_ELAPSED");
+        // The Guardian that started the notice must still be the active Guardian; its stored
+        // signature and the new key's possession proof are re-verified, not trusted.
+        if(!a.get("guardian_credential_id").equals(notice.get("guardian_credential_id")))
+            throw new ResponseStatusException(CONFLICT,"The Guardian changed during the notice period");
+        var payload=ReferenceService.parse((String)p.get("payload_json"));
+        verify((UUID)a.get("guardian_credential_id"),(String)a.get("guardian_credential_type"),(String)a.get("guardian_algorithm"),(String)a.get("guardian_public_key"),
+            new CredentialEnvelope((String)a.get("guardian_credential_type"),(String)a.get("guardian_algorithm"),(String)notice.get("guardian_signature"),
+                (String)notice.get("guardian_client_data_json"),(String)notice.get("guardian_authenticator_data")),
+            SevenKeysCrypto.message(SevenKeysCrypto.GUARDIAN_DOMAIN,payload),false);
+        String newType=resolveType((String)after.get("credentialType")),newAlgorithm=resolveAlgorithm((String)after.get("algorithm"));
+        UUID newCredential=uuid(after.get("newCredentialId")),newController=uuid(after.get("controllerId"));
+        verify(newCredential,newType,newAlgorithm,(String)after.get("newPublicKey"),
+            new CredentialEnvelope(newType,newAlgorithm,(String)notice.get("possession_signature"),
+                (String)notice.get("possession_client_data_json"),(String)notice.get("possession_authenticator_data")),
+            SevenKeysCrypto.message(SevenKeysCrypto.POSSESSION_DOMAIN,payload),false);
+        int ordinal=((Number)after.get("affectedSeat")).intValue(); var old=seat(authority,ordinal);
+        long sequence=next(authority);
+        db.update("update stir.constitutional_seat set controller_id=?,credential_id=?,public_key=?,status='ACTIVE',credential_type=?,algorithm=? where tenant_id=? and authority_id=? and ordinal=?",
+            newController,newCredential,after.get("newPublicKey"),newType,newAlgorithm,ReferenceService.tenant(),authority,ordinal);
+        db.update("insert into stir.constitutional_credential_history values (?,?,?,?,?,?,?,'REVOKED',?,?,?)",UUID.randomUUID(),
+            ReferenceService.tenant(),authority,ordinal,old.get("controller_id"),old.get("credential_id"),old.get("public_key"),sequence,
+            old.get("credential_type"),old.get("algorithm"));
+        db.update("insert into stir.constitutional_credential_history values (?,?,?,?,?,?,?,'ACTIVE',?,?,?)",UUID.randomUUID(),
+            ReferenceService.tenant(),authority,ordinal,newController,newCredential,after.get("newPublicKey"),sequence,newType,newAlgorithm);
+        var replaced=new LinkedHashMap<String,Object>();
+        replaced.put("proposalId",id.toString()); replaced.put("seat",ordinal);
+        replaced.put("oldControllerId",old.get("controller_id").toString()); replaced.put("newControllerId",newController.toString());
+        replaced.put("oldCredentialId",old.get("credential_id").toString()); replaced.put("newCredentialId",newCredential.toString());
+        replaced.put("noticeEndsAt",instant(notice.get("notice_ends_at")).toString());
+        event(authority,sequence,"CONTROLLER_REPLACED",replaced);
+        event(authority,next(authority),"ACTIVATED",Map.of("proposalId",id.toString(),"actionType","REPLACE_CONTROLLER"));
         return proposal(id);
     }
     public Map<String,Object> suspend(UUID community,SuspensionInput input) {

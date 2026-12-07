@@ -76,10 +76,14 @@ class WebAuthnCredentialServicePostgresTest {
     }
     record Registration(byte[] attestationObject, byte[] clientDataJson, byte[] credentialId) {}
     static Registration registrationResponse(KeyPair key,byte[] credentialId,byte[] challenge,boolean uv) throws Exception {
+        return registrationResponse(key,credentialId,challenge,uv?0x04:0);
+    }
+    /** `extraFlags`: UV 0x04, BE 0x08, BS 0x10 on top of UP + AT. */
+    static Registration registrationResponse(KeyPair key,byte[] credentialId,byte[] challenge,int extraFlags) throws Exception {
         byte[] coseKey=coseKeyEs256((ECPublicKey)key.getPublic());
         var authData=new ByteArrayOutputStream();
         authData.write(sha256(RP_ID.getBytes(StandardCharsets.UTF_8)));
-        authData.write(0x01|0x40|(uv?0x04:0)); // UP + AT (+UV)
+        authData.write(0x01|0x40|extraFlags); // UP + AT (+UV/BE/BS)
         authData.write(0);authData.write(0);authData.write(0);authData.write(0); // signCount=0
         authData.write(new byte[16]); // aaguid
         authData.write(credentialId.length>>8); authData.write(credentialId.length&0xFF);
@@ -111,6 +115,23 @@ class WebAuthnCredentialServicePostgresTest {
             finishRequest(credId,reg,UUID.randomUUID(),true));
         assertEquals("ES256",result.algorithm());
         assertNotNull(result.publicKeyBase64url());
+    }
+
+    /** WEBAUTHN_HARDWARE_CUSTODY.md custody policy: a seat/Guardian credential must be user-verified
+     * (PIN/biometric) and device-bound - a synced passkey (BE or BS set) is refused, with a stable code. */
+    @Test void registrationRefusesUnverifiedOrSyncedCredentials() throws Exception {
+        int[][] cases={{0,0},{0x04|0x08,1},{0x04|0x08|0x10,1},{0x04|0x10,1}};
+        String[] codes={"USER_VERIFICATION_REQUIRED","SYNCED_CREDENTIAL_NOT_ALLOWED"};
+        int n=0;
+        for(int[] c:cases) {
+            var options=service.beginRegistration(user,new WebAuthnCredentialService.RegistrationRequest(authority,"seat-1",null));
+            byte[] credId=("cred-policy-"+(n++)).getBytes(StandardCharsets.UTF_8);
+            var reg=registrationResponse(ecKey(),credId,WebAuthnCrypto.decodeBase64url(options.challenge(),"c"),c[0]);
+            var e=assertThrows(ResponseStatusException.class,()->service.finishRegistration(user,
+                new WebAuthnCredentialService.RegistrationRequest(authority,"seat-1",null),finishRequest(credId,reg,UUID.randomUUID(),true)));
+            assertEquals(codes[c[1]],e.getReason());
+        }
+        assertEquals(0,jdbc.queryForObject("select count(*) from stir.constitutional_webauthn_credential where tenant_id=?",Integer.class,tenant));
     }
 
     @Test void registrationChallengeIsSingleUse() throws Exception {

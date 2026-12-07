@@ -87,17 +87,16 @@ public class WebAuthnCredentialService {
         byte[] clientDataJson = WebAuthnCrypto.decodeBase64url(response.clientDataJson(), "clientDataJson");
         WebAuthnCrypto.RegistrationResult result;
         try { result = WebAuthnCrypto.verifyRegistration(attestationObject, clientDataJson, expectedChallenge, rpId, allowedOrigins()); }
+        catch (WebAuthnCrypto.PolicyViolation e) { throw new ResponseStatusException(BAD_REQUEST, e.code); }
         catch (IllegalArgumentException e) { throw new ResponseStatusException(BAD_REQUEST, "Invalid WebAuthn registration: " + e.getMessage()); }
         if (!WebAuthnCrypto.base64url(result.webauthnCredentialId()).equals(response.webauthnCredentialId()))
             throw new ResponseStatusException(BAD_REQUEST, "Credential id mismatch between response and attestation");
-        if (response.userVerificationRequired() && !result.userVerified())
-            throw new ResponseStatusException(BAD_REQUEST, "User verification was requested but not performed at registration");
         if (!db.queryForList("select 1 from stir.constitutional_webauthn_credential where tenant_id=? and (credential_id=? or webauthn_credential_id=?)",
             ReferenceService.tenant(), response.credentialId(), response.webauthnCredentialId()).isEmpty())
             throw new ResponseStatusException(CONFLICT, "Credential already registered");
         db.update("insert into stir.constitutional_webauthn_credential values (?,?,?,?,?,?,?,?,?)",
             UUID.randomUUID(), ReferenceService.tenant(), input.authorityId(), response.credentialId(),
-            WebAuthnCrypto.base64url(result.webauthnCredentialId()), rpId, result.signCount(), response.userVerificationRequired(), Timestamp.from(Instant.now()));
+            WebAuthnCrypto.base64url(result.webauthnCredentialId()), rpId, result.signCount(), true, Timestamp.from(Instant.now()));
         return new RegisteredCredential(result.algorithm(), WebAuthnCrypto.base64url(result.coseKeyCbor()));
     }
 

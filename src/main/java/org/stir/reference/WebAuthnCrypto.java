@@ -27,8 +27,31 @@ final class WebAuthnCrypto {
     // though most platform/roaming authenticators today default to ES256.
     private static final Map<Long, String> COSE_ALGORITHMS = Map.of(-7L, "ES256", -257L, "RS256", -8L, "EdDSA");
 
-    record ParsedAuthenticatorData(byte[] rpIdHash, boolean userPresent, boolean userVerified, long signCount,
+    record ParsedAuthenticatorData(byte[] rpIdHash, boolean userPresent, boolean userVerified,
+                                    boolean backupEligible, boolean backupState, long signCount,
                                     byte[] credentialId, byte[] coseKeyCbor) {}
+
+    /** A custody-policy refusal with a stable, client-visible code (WEBAUTHN_HARDWARE_CUSTODY.md),
+     * as opposed to a malformed or forged response. Seven Keys seats and the Guardian accept only
+     * user-verified (PIN/biometric), device-bound credentials. */
+    static final class PolicyViolation extends IllegalArgumentException {
+        final String code;
+        PolicyViolation(String code) { super(code); this.code = code; }
+    }
+    static final String USER_PRESENCE_REQUIRED = "USER_PRESENCE_REQUIRED";
+    static final String USER_VERIFICATION_REQUIRED = "USER_VERIFICATION_REQUIRED";
+    static final String SYNCED_CREDENTIAL_NOT_ALLOWED = "SYNCED_CREDENTIAL_NOT_ALLOWED";
+
+    /** UP (bit 0) and UV (bit 2) must be set: a stolen key without its PIN/biometric is useless.
+     * BE (bit 3) or BS (bit 4) mark a multi-device (synced) passkey - iCloud Keychain, Google
+     * Password Manager, a password manager - whose private key can be copied to devices the
+     * custodian never registered; such a credential is refused at registration and stops counting
+     * at any later assertion that reports it backed up. */
+    static void requireCustodyFlags(ParsedAuthenticatorData parsed) {
+        if (!parsed.userPresent()) throw new PolicyViolation(USER_PRESENCE_REQUIRED);
+        if (!parsed.userVerified()) throw new PolicyViolation(USER_VERIFICATION_REQUIRED);
+        if (parsed.backupEligible() || parsed.backupState()) throw new PolicyViolation(SYNCED_CREDENTIAL_NOT_ALLOWED);
+    }
 
     /** COSE_Key values are always either an integer (kty/alg/crv) or a byte string (x/y/n/e) - no
      * nested maps, arrays or booleans ever appear in the keys this codebase supports, so a
@@ -73,6 +96,7 @@ final class WebAuthnCrypto {
         byte[] rpIdHash = Arrays.copyOfRange(authData, 0, 32);
         int flags = authData[32] & 0xFF;
         boolean userPresent = (flags & 0x01) != 0, userVerified = (flags & 0x04) != 0;
+        boolean backupEligible = (flags & 0x08) != 0, backupState = (flags & 0x10) != 0;
         boolean attestedDataIncluded = (flags & 0x40) != 0;
         long signCount = ((authData[33] & 0xFFL) << 24) | ((authData[34] & 0xFFL) << 16)
             | ((authData[35] & 0xFFL) << 8) | (authData[36] & 0xFFL);
@@ -93,7 +117,7 @@ final class WebAuthnCrypto {
                 coseKeyCbor = reencodeCoseKeyCanonically(readCborObject(parser));
             } catch (java.io.IOException e) { throw new IllegalArgumentException("Invalid COSE_Key CBOR", e); }
         }
-        return new ParsedAuthenticatorData(rpIdHash, userPresent, userVerified, signCount, credentialId, coseKeyCbor);
+        return new ParsedAuthenticatorData(rpIdHash, userPresent, userVerified, backupEligible, backupState, signCount, credentialId, coseKeyCbor);
     }
 
     /** Decodes a COSE_Key CBOR map into a plain key->value map: integer-valued map keys (every
@@ -198,8 +222,7 @@ final class WebAuthnCrypto {
      * different proposal, community, tenant, constitution version or seat produces a different
      * payload, hence a different digest, hence a clientDataJSON.challenge mismatch here. */
     static long verifyAssertion(byte[] coseKeyCbor, String algorithm, CredentialEnvelope envelope,
-            byte[] expectedChallenge, String expectedRpId, Set<String> allowedOrigins,
-            boolean requireUserVerification, long minSignCount) {
+            byte[] expectedChallenge, String expectedRpId, Set<String> allowedOrigins, long minSignCount) {
         if (!"WEBAUTHN".equals(envelope.credentialType()))
             throw new IllegalArgumentException("Expected a WebAuthn credential envelope");
         byte[] clientDataJsonBytes = decodeBase64url(envelope.clientDataJson(), "clientDataJson");
@@ -213,8 +236,7 @@ final class WebAuthnCrypto {
         var parsed = parseAuthenticatorData(authenticatorData);
         if (!Arrays.equals(parsed.rpIdHash(), sha256(expectedRpId.getBytes(StandardCharsets.UTF_8))))
             throw new IllegalArgumentException("RP ID hash mismatch");
-        if (!parsed.userPresent()) throw new IllegalArgumentException("User presence flag not set");
-        if (requireUserVerification && !parsed.userVerified()) throw new IllegalArgumentException("User verification required");
+        requireCustodyFlags(parsed);
         // Per the WebAuthn spec: once a counter has ever been nonzero, every later assertion must
         // report a strictly greater value (including rejecting a drop back to 0) - a stalled or
         // non-advancing counter is the spec's own signal of a possibly cloned authenticator. An
@@ -258,7 +280,7 @@ final class WebAuthnCrypto {
         var parsed = parseAuthenticatorData(authData);
         if (!Arrays.equals(parsed.rpIdHash(), sha256(expectedRpId.getBytes(StandardCharsets.UTF_8))))
             throw new IllegalArgumentException("RP ID hash mismatch");
-        if (!parsed.userPresent()) throw new IllegalArgumentException("User presence flag not set");
+        requireCustodyFlags(parsed);
         if (parsed.credentialId() == null || parsed.coseKeyCbor() == null)
             throw new IllegalArgumentException("No attested credential data present");
         var cose = publicKeyFromCose(parsed.coseKeyCbor()); // validates the COSE key parses/is a supported algorithm
