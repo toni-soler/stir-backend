@@ -311,6 +311,20 @@ class ControllerReplacementPostgresTest {
         assertThrows(ResponseStatusException.class,()->service.startReplacementNotice(second,execution(second,otherKey)));
     }
 
+    @Test void theSameSubmissionTwiceIsRefusedButAnotherCandidateIsNot() throws Exception {
+        suspend(4);
+        var after=replacementAfter(4,incomingController,incomingCredential,incoming);
+        UUID first=propose(after);
+        // A double click sends the same new key again under a fresh proposal id.
+        assertEquals("CREDENTIAL_ALREADY_PROPOSED: this new key is already offered in an open proposal",reason(()->propose(after)));
+        var sameKeyOtherId=replacementAfter(4,UUID.randomUUID(),UUID.randomUUID(),incoming);
+        assertEquals("CREDENTIAL_ALREADY_PROPOSED: this new key is already offered in an open proposal",reason(()->propose(sameKeyOtherId)));
+        // A competing candidate with its own key is still allowed.
+        propose(replacementAfter(4,UUID.randomUUID(),UUID.randomUUID(),key()));
+        // Once the first is cancelled by the holder's objection, its key is free again.
+        service.object(first,new SevenKeysService.ObjectionInput(credentials[3],objection(keys[3],first)));
+        propose(replacementAfter(4,UUID.randomUUID(),UUID.randomUUID(),incoming));
+    }
     @Test void signaturesCannotBeReplayedAcrossDomainsOrProposals() throws Exception {
         suspend(4); UUID id=proposeReplacement(); signOthers(id,4);
         // A seat-domain (CONSTITUTION) signature by the old key is not an objection.

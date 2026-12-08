@@ -303,6 +303,9 @@ public class SevenKeysService {
             validateRecoveryProposal(authority,action,input.after());
         }
         var c=constitution(community); long sequence=next(authority);
+        // After next(): its row lock on the authority serialises concurrent proposals, so a double
+        // submission cannot slip two copies past this check.
+        refuseKeyAlreadyOffered(authority,action,input.after());
         String afterJson=ReferenceService.canonical(input.after());
         var payload=new LinkedHashMap<String,Object>();
         payload.put("format","STIR-CONSTITUTIONAL-PROPOSAL-1"); payload.put("tenantId",ReferenceService.tenant().toString());
@@ -320,6 +323,24 @@ public class SevenKeysService {
             ReferenceService.digest(json),Timestamp.from(Instant.now()));
         event(authority,sequence,"PROPOSED",Map.of("proposalId",input.proposalId().toString(),"payloadDigest",ReferenceService.digest(json)));
         return proposal(input.proposalId());
+    }
+    /** A new key (seat recovery or a new Guardian) may be offered in only one open proposal. Competing
+     * candidates stay possible - each brings its own key - but the same submission sent twice (a
+     * double click) is refused instead of leaving two identical proposals to sign. A proposal stops
+     * holding its key once activated (the key is then in the credential history) or objected. */
+    private void refuseKeyAlreadyOffered(UUID authority,String action,Map<String,Object> after) {
+        if(!Set.of("ROTATE_CREDENTIAL","REPLACE_CONTROLLER","APPOINT_GUARDIAN").contains(action)) return;
+        Object key=after.containsKey("newPublicKey")?after.get("newPublicKey"):after.get("publicKey");
+        Object credential=after.containsKey("newCredentialId")?after.get("newCredentialId"):after.get("guardianCredentialId");
+        for(var row:db.queryForList("select id,after_json from stir.constitutional_proposal where tenant_id=? and authority_id=? and "+
+                "action_type in ('ROTATE_CREDENTIAL','REPLACE_CONTROLLER','APPOINT_GUARDIAN')",ReferenceService.tenant(),authority)) {
+            var other=ReferenceService.parse((String)row.get("after_json"));
+            Object otherKey=other.containsKey("newPublicKey")?other.get("newPublicKey"):other.get("publicKey");
+            Object otherCredential=other.containsKey("newCredentialId")?other.get("newCredentialId"):other.get("guardianCredentialId");
+            boolean same=(key!=null && key.equals(otherKey)) || (credential!=null && credential.equals(otherCredential));
+            if(same && !Set.of("ACTIVATED","OBJECTED").contains(proposal((UUID)row.get("id")).get("state")))
+                throw new ResponseStatusException(CONFLICT,"CREDENTIAL_ALREADY_PROPOSED: this new key is already offered in an open proposal");
+        }
     }
     /** True if `actual` equals `required` or `required` plus the optional credentialType/algorithm
      * pair a WEBAUTHN-sourced new/guardian key adds - the same additive-null convention as every
