@@ -40,7 +40,8 @@ public class Listing {
     /** The language of title and description; null for listings published before languages were stated. */
     @Column(name="default_locale", length=10) public String defaultLocale;
     /** The same text in other languages (MULTILINGUAL_LISTINGS.md). */
-    @ElementCollection(fetch=FetchType.LAZY)
+    // Eager: several endpoints return the entity itself after the transaction, and a listing has few languages.
+    @ElementCollection(fetch=FetchType.EAGER)
     @CollectionTable(schema="stir", name="listing_translation", joinColumns=@JoinColumn(name="listing_id"))
     @OrderBy("locale")
     @org.hibernate.annotations.BatchSize(size=50)
