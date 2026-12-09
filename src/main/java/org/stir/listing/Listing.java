@@ -37,6 +37,15 @@ public class Listing {
     @Column(name="firm_on", length=120) public String firmOn;
     /** Only for the owner and the people negotiating on this listing; never in search or revisions. */
     @Column(name="counterpart_note", length=2000) public String counterpartNote;
+    /** The language of title and description; null for listings published before languages were stated. */
+    @Column(name="default_locale", length=10) public String defaultLocale;
+    /** The same text in other languages (MULTILINGUAL_LISTINGS.md). */
+    // Eager: several endpoints return the entity itself after the transaction, and a listing has few languages.
+    @ElementCollection(fetch=FetchType.EAGER)
+    @CollectionTable(schema="stir", name="listing_translation", joinColumns=@JoinColumn(name="listing_id"))
+    @OrderBy("locale")
+    @org.hibernate.annotations.BatchSize(size=50)
+    public java.util.List<ListingTranslation> translations = new java.util.ArrayList<>();
     @Version public long version;
     @Column(name="created_at", nullable=false) public Instant createdAt;
     @Column(name="updated_at", nullable=false) public Instant updatedAt;
