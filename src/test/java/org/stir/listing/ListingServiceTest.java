@@ -118,4 +118,36 @@ class ListingServiceTest {
         assertTrue(revision.canonicalJson.contains("STIR-LISTING-REVISION-JCS-2"));
         assertFalse(revision.canonicalJson.contains("Third floor"));
     }
+
+    ListingRequest languages(Long version, String defaultLocale, List<ListingTranslationRequest> translations){
+        return new ListingRequest("OFFER","Chair","Wood","general","physical",null,version,null,null,null,null,null,false,null,defaultLocale,translations);
+    }
+    @Test void aListingIsPublishedInSeveralLanguagesWithItsDefaultOne(){
+        var result=service.create(user,languages(null,"en",List.of(new ListingTranslationRequest("es"," Silla ","Madera"),new ListingTranslationRequest("ca","Cadira","Fusta"))));
+        assertEquals("en",result.defaultLocale);
+        assertEquals(List.of("ca","es"),result.translations.stream().map(t->t.locale).toList());
+        assertEquals("Silla",result.translations.get(1).title);
+        assertTrue(result.translations.stream().allMatch(t->tenant.equals(t.tenantId)));
+        var view=ListingView.of(result,null,null);
+        assertEquals("en",view.defaultLocale());
+        assertEquals(new ListingView.Translation("ca","Cadira","Fusta"),view.translations().get(0));
+    }
+    @Test void translationsAreRefusedWithoutADefaultLanguageTwiceOrInTheDefaultOne(){
+        var es=new ListingTranslationRequest("es","Silla","Madera");
+        assertEquals(400,assertThrows(ResponseStatusException.class,()->service.create(user,languages(null,null,List.of(es)))).getStatusCode().value());
+        assertEquals(400,assertThrows(ResponseStatusException.class,()->service.create(user,languages(null,"es",List.of(es)))).getStatusCode().value());
+        assertEquals(400,assertThrows(ResponseStatusException.class,()->service.create(user,languages(null,"en",List.of(es,es)))).getStatusCode().value());
+        assertEquals(400,assertThrows(ResponseStatusException.class,()->service.create(user,languages(null,"en",List.of(new ListingTranslationRequest("es","  ","Madera"))))).getStatusCode().value());
+        assertEquals(400,assertThrows(ResponseStatusException.class,()->service.create(user,languages(null,"en",List.of(new ListingTranslationRequest("Spanish","Silla","Madera"))))).getStatusCode().value());
+    }
+    @Test void anUpdateWithoutLanguagesKeepsThemAndOneWithLanguagesReplacesThem(){
+        listing.defaultLocale="en"; listing.translations.add(new ListingTranslation(tenant,"es","Silla","Madera"));
+        service.update(listing.id,user,request(2L));
+        assertEquals("en",listing.defaultLocale); assertEquals(1,listing.translations.size());
+        service.update(listing.id,user,languages(2L,"es",List.of(new ListingTranslationRequest("en","Chair","Wood"))));
+        assertEquals("es",listing.defaultLocale);
+        assertEquals(List.of("en"),listing.translations.stream().map(t->t.locale).toList());
+        service.update(listing.id,user,languages(2L,"es",List.of()));
+        assertTrue(listing.translations.isEmpty());
+    }
 }

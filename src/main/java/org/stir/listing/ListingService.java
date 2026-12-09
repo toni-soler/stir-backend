@@ -72,7 +72,13 @@ public class ListingService {
         }
         if(q!=null && !q.isBlank()) {
             String pattern="%"+q.toLowerCase(Locale.ROOT).replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%";
-            spec=spec.and((r,c,b)->b.or(b.like(b.lower(r.get("title")),pattern,'\\'),b.like(b.lower(r.get("description")),pattern,'\\')));
+            // Any language: a listing is found by the words of any of its translations too.
+            spec=spec.and((r,c,b)->{
+                var translated=c.subquery(UUID.class); var other=translated.from(Listing.class); var t=other.join("translations");
+                translated.select(other.get("id")).where(b.equal(other.get("tenantId"),tenant),
+                    b.or(b.like(b.lower(t.get("title")),pattern,'\\'),b.like(b.lower(t.get("description")),pattern,'\\')));
+                return b.or(b.like(b.lower(r.get("title")),pattern,'\\'),b.like(b.lower(r.get("description")),pattern,'\\'),r.get("id").in(translated));
+            });
         }
         var result=listings.findAll(spec,PageRequest.of(page,size,Sort.by(Sort.Order.desc("createdAt"),Sort.Order.asc("id"))));
         var names=displayNames(result.getContent().stream().map(row->row.ownerId).toList());
@@ -131,6 +137,31 @@ public class ListingService {
         listing.neededBy=details.neededBy(); listing.flexibleOn=flexible; listing.firmOn=firm;
         listing.counterpartNote=trimmed(details.counterpartNote());
     }
+    /** The default language and the other languages' text (MULTILINGUAL_LISTINGS.md): every translation is in
+     * a language of its own, none is the default one, and translations need a stated default language. */
+    private void applyLanguages(Listing listing, ListingRequest request) {
+        var translations=request.translations()==null?List.<ListingTranslationRequest>of():request.translations();
+        if(translations.size()>ListingTranslationRequest.MAX_TRANSLATIONS)
+            throw new ResponseStatusException(BAD_REQUEST,"Too many translations");
+        String defaultLocale=trimmed(request.defaultLocale());
+        if(!translations.isEmpty() && defaultLocale==null)
+            throw new ResponseStatusException(BAD_REQUEST,"Translations need the default language of the listing");
+        var seen=new HashSet<String>();
+        if(defaultLocale!=null) seen.add(defaultLocale);
+        var rows=new ArrayList<ListingTranslation>();
+        for(var translation : translations) {
+            if(translation==null || translation.locale()==null || !translation.locale().matches(ListingTranslationRequest.LOCALE))
+                throw new ResponseStatusException(BAD_REQUEST,"Unknown language");
+            if(!seen.add(translation.locale()))
+                throw new ResponseStatusException(BAD_REQUEST,"Each language appears once, and a translation is not in the default language");
+            String title=trimmed(translation.title()), description=trimmed(translation.description());
+            if(title==null || description==null) throw new ResponseStatusException(BAD_REQUEST,"A translation needs a title and a description");
+            rows.add(new ListingTranslation(listing.tenantId,translation.locale(),title,description));
+        }
+        rows.sort(Comparator.comparing(row->row.locale));
+        listing.defaultLocale=defaultLocale;
+        listing.translations.clear(); listing.translations.addAll(rows);
+    }
     /** Canonical form: distinct, in the fixed order of ListingDetails.DIMENSIONS, comma-separated. */
     static String dimensions(List<String> values) {
         if(values==null || values.isEmpty()) return null;
@@ -170,6 +201,8 @@ public class ListingService {
         // An update without details keeps the current ones: a catalog contract v1 client does not know
         // them and must not erase, say, the counterpart note by editing a title.
         if(creating || request.details()!=null) applyDetails(listing,request.detailsOrNone());
+        // Likewise, an update that states no languages keeps the current ones.
+        if(creating || request.defaultLocale()!=null || request.translations()!=null) applyLanguages(listing,request);
         if(!"WANTED".equals(listing.direction)) listing.neededBy=null;
         listing.updatedAt=Instant.now();
     }

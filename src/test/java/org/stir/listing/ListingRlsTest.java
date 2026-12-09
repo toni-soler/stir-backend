@@ -141,4 +141,25 @@ class ListingRlsTest {
             c.rollback();
         }
     }
+
+    @Test void listingTranslationsAreSeparatedByTenantAndGoWithTheirListing() throws Exception {
+        var a=UUID.randomUUID(); var b=UUID.randomUUID(); var id=UUID.randomUUID();
+        try(var c=DriverManager.getConnection(db.getJdbcUrl(),db.getUsername(),db.getPassword());var s=c.createStatement()){
+            c.setAutoCommit(false);
+            s.execute("SET LOCAL ROLE idax_app");
+            s.execute("SELECT set_config('app.tenant_id','"+a+"',true)");
+            s.execute("INSERT INTO stir.listing VALUES ('"+id+"','"+a+"','"+UUID.randomUUID()+"','OFFER','Chair','Wood','general','physical',NULL,'ACTIVE',0,now(),now())");
+            s.execute("UPDATE stir.listing SET default_locale='en' WHERE id='"+id+"'");
+            s.execute("INSERT INTO stir.listing_translation VALUES ('"+a+"','"+id+"','es','Silla','Madera')");
+            assertThrows(SQLException.class,()->s.execute("SAVEPOINT bad; INSERT INTO stir.listing_translation VALUES ('"+a+"','"+id+"','Spanish','Silla','Madera')"));
+            s.execute("ROLLBACK TO SAVEPOINT bad");
+            s.execute("SELECT set_config('app.tenant_id','"+b+"',true)");
+            try(var rs=s.executeQuery("SELECT count(*) FROM stir.listing_translation")){rs.next();assertEquals(0,rs.getInt(1));}
+            assertThrows(SQLException.class,()->s.execute("SAVEPOINT other; INSERT INTO stir.listing_translation VALUES ('"+a+"','"+id+"','ca','Cadira','Fusta')"));
+            s.execute("ROLLBACK TO SAVEPOINT other");
+            s.execute("SELECT set_config('app.tenant_id','"+a+"',true)");
+            try(var rs=s.executeQuery("SELECT count(*) FROM stir.listing_translation")){rs.next();assertEquals(1,rs.getInt(1));}
+            c.rollback();
+        }
+    }
 }
