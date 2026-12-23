@@ -18,7 +18,8 @@ final class DomainRuleEngine {
         "REFERENCE", new ReferenceRule(),
         "CONSENT_RETENTION", new ConsentRetentionRule(),
         "AGREEMENT_ECONOMIC", new AgreementEconomicRule(),
-        "MARKETPLACE_IDENTITY", new MarketplaceIdentityRule()
+        "MARKETPLACE_IDENTITY", new MarketplaceIdentityRule(),
+        "IDENTITY", new IdentityRule()
     );
 
     DomainRule.Reasoned evaluate(MutationEvent event, AuditSql sql) throws SQLException {
