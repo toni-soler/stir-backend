@@ -1,1 +1,3 @@
 STIR — Sistema Transparente de Intercambio de Recursos. Copyright 2026 STIR contributors. Apache-2.0. Public dependencies retain their own licenses.
+
+identity-engine downloads two OpenCV Zoo models when its image is built: YuNet (MIT) and SFace (Apache-2.0). It uses OpenCV (Apache-2.0), NumPy (BSD-3-Clause) and Tesseract (Apache-2.0). Its test image also fetches public-domain NASA portraits, which are never committed or shipped.
