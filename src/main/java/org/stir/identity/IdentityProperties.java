@@ -10,6 +10,7 @@ public record IdentityProperties(
         @DefaultValue("false") boolean enabled,
         @DefaultValue("osTRIS Identity") String issuer,
         @DefaultValue("") String keyring,
+        @DefaultValue Keys keys,
         @DefaultValue("/var/lib/stir/identity-evidence") String evidenceDir,
         @DefaultValue Engine engine,
         @DefaultValue Retention retention,
@@ -17,6 +18,18 @@ public record IdentityProperties(
         @DefaultValue Upload upload,
         @DefaultValue Decision decision,
         @DefaultValue Simulator simulator) {
+
+    /**
+     * KEYRING: a mounted file, for development and small installations. OPENBAO: keys that cannot be exported; the keyring, if
+     * there is still one, only reads what it made before. Explicit on purpose: neither is ever a fallback for the other.
+     */
+    public enum KeyMode { KEYRING, OPENBAO }
+    public record Keys(@DefaultValue("KEYRING") KeyMode mode, @DefaultValue OpenBao openbao) {}
+    /** Names and places only. The AppRole's RoleID and SecretID are read from their files at each login (stir-doc OPENBAO_KYC_INTEGRATION.md). */
+    public record OpenBao(@DefaultValue("") String address, @DefaultValue("") String namespace, @DefaultValue("approle-stir-kyc") String authMount, @DefaultValue("transit-stir-kyc") String mount,
+            @DefaultValue("stir-kyc-evidence") String evidenceKey, @DefaultValue("stir-kyc-document-fingerprint") String fingerprintKey,
+            @DefaultValue("stir-kyc-credential-signing") String signingKey, @DefaultValue("/run/secrets/openbao_role_id") String roleIdFile,
+            @DefaultValue("/run/secrets/openbao_secret_id") String secretIdFile, @DefaultValue("/run/secrets/openbao_ca") String caFile, @DefaultValue("2s") Duration timeout) {}
 
     public record Engine(@DefaultValue("http://identity-engine:8097") String url, @DefaultValue("") String token, @DefaultValue("60s") Duration timeout) {}
 

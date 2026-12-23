@@ -4,8 +4,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Every operation that needs a long-lived secret. Callers never see a master key, so the local implementation can be
- * replaced by Vault, a cloud KMS or an HSM. Three separate key families, each versioned: wrapping (encryption of
+ * Every operation that needs a long-lived secret. Callers never see a master key: they are in OpenBao
+ * (OpenBaoKeyManagementService) or in a mounted keyring (LocalKeyManagementService). Any method may throw
+ * {@link KeyServiceUnavailable}; nobody may answer it with another key. Three separate key families, each versioned: wrapping (encryption of
  * data keys), fingerprint (keyed MACs) and signing (credentials).
  */
 public interface KeyManagementService {
@@ -14,6 +15,9 @@ public interface KeyManagementService {
     /** A fresh 256-bit data key and the same key wrapped under the active wrapping key, bound to {@code context}. */
     DataKey newDataKey(byte[] context);
     byte[] unwrap(byte[] wrapped, int version, byte[] context);
+    /** The active wrapping version, and the same data key wrapped again under it: the old wrapping can then be destroyed. */
+    int wrappingVersion();
+    DataKey rewrap(byte[] wrapped, int version, byte[] context);
 
     /** HMAC-SHA256 under the active fingerprint key. {@code purpose} separates the uses of the family. */
     Tag mac(String purpose, byte[] message);

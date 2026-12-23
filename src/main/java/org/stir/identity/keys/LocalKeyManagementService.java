@@ -12,11 +12,11 @@ import javax.crypto.spec.*;
 /**
  * Keys from one mounted secret, the keyring: {@code {"wrapping":{"active":1,"keys":{"1":"<base64 32 bytes>"}},
  * "fingerprint":{...},"signing":{"active":1,"keys":{"1":{"private":"<PKCS8>","public":"<SPKI>"}}}}}. Created by
- * stir-main/scripts/initialize.py and rotated by scripts/rotate_identity_key.py. JDK cryptography only. The keys live
+ * stir-main/scripts/initialize.py and rotated by scripts/identity_keys.py. JDK cryptography only. The keys live
  * in this process's memory: whoever controls the process can use them (stir-doc security/kyc-threat-model.md).
  */
 public final class LocalKeyManagementService implements KeyManagementService {
-    private static final SecureRandom RANDOM = new SecureRandom();
+    static final SecureRandom RANDOM = new SecureRandom();
     private static final int IV = 12;
     private final Family<SecretKey> wrapping, fingerprint;
     private final Family<PrivateKey> signing;
@@ -32,16 +32,21 @@ public final class LocalKeyManagementService implements KeyManagementService {
     }
     private interface Reader<K> { K read(int version, JsonNode node) throws GeneralSecurityException; }
 
-    public LocalKeyManagementService(String keyring) {
+    public LocalKeyManagementService(String keyring) { this(keyring, false); }
+    /** The keyring an instance used before OpenBao: any family may be missing and signing keys may be only their public half. */
+    static LocalKeyManagementService retired(String keyring) { return new LocalKeyManagementService(keyring, true); }
+
+    private LocalKeyManagementService(String keyring, boolean retired) {
         try {
             JsonNode root = new ObjectMapper().readTree(keyring);
-            wrapping = family(root, "wrapping", (v, n) -> new SecretKeySpec(bytes32(n), "AES"));
-            fingerprint = family(root, "fingerprint", (v, n) -> new SecretKeySpec(bytes32(n), "HmacSHA256"));
+            wrapping = family(root, "wrapping", retired, (v, n) -> new SecretKeySpec(bytes32(n), "AES"));
+            fingerprint = family(root, "fingerprint", retired, (v, n) -> new SecretKeySpec(bytes32(n), "HmacSHA256"));
             KeyFactory ed25519 = KeyFactory.getInstance("Ed25519");
-            signing = family(root, "signing", (v, n) -> {
+            signing = family(root, "signing", retired, (v, n) -> {
                 verifying.put(v, ed25519.generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(n.path("public").asText()))));
-                return ed25519.generatePrivate(new PKCS8EncodedKeySpec(Base64.getDecoder().decode(n.path("private").asText())));
+                return retired && !n.has("private") ? null : ed25519.generatePrivate(new PKCS8EncodedKeySpec(Base64.getDecoder().decode(n.path("private").asText())));
             });
+            if (retired) return;
             byte[] probe = "keyring".getBytes(StandardCharsets.UTF_8);
             if (!verify(signing.active(), probe, sign(probe).value())) throw new IllegalStateException("signing pair mismatch");
         } catch (Exception invalid) {
@@ -55,11 +60,11 @@ public final class LocalKeyManagementService implements KeyManagementService {
         if (key.length != 32) throw new IllegalArgumentException("32 bytes expected");
         return key;
     }
-    private static <K> Family<K> family(JsonNode root, String name, Reader<K> reader) throws GeneralSecurityException {
+    private static <K> Family<K> family(JsonNode root, String name, boolean retired, Reader<K> reader) throws GeneralSecurityException {
         var keys = new TreeMap<Integer, K>();
         for (var entry : root.path(name).path("keys").properties()) keys.put(Integer.valueOf(entry.getKey()), reader.read(Integer.parseInt(entry.getKey()), entry.getValue()));
         int active = root.path(name).path("active").asInt();
-        if (!keys.containsKey(active)) throw new IllegalArgumentException("no active key");
+        if (!retired && !keys.containsKey(active)) throw new IllegalArgumentException("no active key");
         return new Family<>(active, keys);
     }
 
@@ -91,6 +96,11 @@ public final class LocalKeyManagementService implements KeyManagementService {
         return new DataKey(key, seal(wrapping.activeKey(), key, context), wrapping.active());
     }
     @Override public byte[] unwrap(byte[] wrapped, int version, byte[] context) { return open(wrapping.key(version), wrapped, context); }
+    @Override public int wrappingVersion() { return wrapping.active(); }
+    @Override public DataKey rewrap(byte[] wrapped, int version, byte[] context) {
+        byte[] key = unwrap(wrapped, version, context);
+        return new DataKey(key, seal(wrapping.activeKey(), key, context), wrapping.active());
+    }
 
     @Override public Tag mac(String purpose, byte[] message) { return new Tag(mac(fingerprint.active(), purpose, message), fingerprint.active()); }
     @Override public String mac(int version, String purpose, byte[] message) {
@@ -111,8 +121,8 @@ public final class LocalKeyManagementService implements KeyManagementService {
         } catch (GeneralSecurityException e) { throw new IllegalStateException("Signing failed", e); }
     }
     /** An unknown version is an invalid signature: removing a leaked signing key invalidates what it signed. */
-    @Override public boolean verify(int version, byte[] message, String signature) {
-        PublicKey key = verifying.get(version);
+    @Override public boolean verify(int version, byte[] message, String signature) { return verify(verifying.get(version), message, signature); }
+    static boolean verify(PublicKey key, byte[] message, String signature) {
         if (key == null || signature == null) return false;
         try {
             Signature verifier = Signature.getInstance("Ed25519");
@@ -125,6 +135,7 @@ public final class LocalKeyManagementService implements KeyManagementService {
         var out = new LinkedHashMap<String, Object>();
         for (var family : Map.of("wrapping", wrapping, "fingerprint", fingerprint, "signing", signing).entrySet())
             out.put(family.getKey(), Map.of("active", family.getValue().active(), "versions", List.copyOf(family.getValue().keys().keySet())));
+        out.put("service", Map.of("kind", "KEYRING", "state", "UP"));
         return out;
     }
 }

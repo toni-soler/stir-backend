@@ -43,7 +43,7 @@ final class IdentityFixtures {
     static LocalKeyManagementService keys(int active, int... versions) { return new LocalKeyManagementService(keyring(active, versions)); }
 
     static IdentityProperties properties() {
-        return new IdentityProperties(true, "osTRIS Identity", "", "", new IdentityProperties.Engine("http://localhost:1", "x", Duration.ofSeconds(1)),
+        return new IdentityProperties(true, "osTRIS Identity", "", new IdentityProperties.Keys(IdentityProperties.KeyMode.KEYRING, null), "", new IdentityProperties.Engine("http://localhost:1", "x", Duration.ofSeconds(1)),
             new IdentityProperties.Retention(Duration.ofHours(2), Duration.ZERO, Duration.ofDays(3), Duration.ofDays(730), Duration.ofDays(365), Duration.ofDays(730), Duration.ofDays(180),
                 Duration.ofDays(90), Duration.ofDays(180)),
             new IdentityProperties.Session(Duration.ofMinutes(20), Duration.ofMinutes(5), Duration.ofMinutes(30), 10, 4),
@@ -80,7 +80,7 @@ final class IdentityFixtures {
         return List.of(pad("P<" + country + "ERIKSSON<<ANNA<MARIA", 44), second + check(second.substring(0, 10) + second.substring(13, 20) + second.substring(21)));
     }
 
-    /** An engine that reads what a test tells it to, and keeps the picture bytes it was given as they are. */
+    /** An engine that reads what a test tells it to, and redraws a picture as the real one does. */
     static final class FakeEngine implements IdentityEngine {
         List<String> printed;
         List<String> mrz = card("ESP", "BAA000589", dni(12345678), "800101", "350101");
@@ -93,7 +93,12 @@ final class IdentityFixtures {
         void document(int dni, String number) { mrz = card("ESP", number, dni(dni), "800101", "350101"); }
         @Override public byte[] sanitize(byte[] picture) {
             if (down) throw new IdentityVerificationProvider.Unavailable("ENGINE_UNREACHABLE");
-            return picture.clone();
+            // Redrawn, like the real one: the same pixels give the same file whatever came around them.
+            try {
+                var out = new ByteArrayOutputStream();
+                ImageIO.write(ImageIO.read(new java.io.ByteArrayInputStream(picture)), "png", out);
+                return out.toByteArray();
+            } catch (java.io.IOException e) { throw new PictureRefused("IMAGE_UNREADABLE"); }
         }
         @Override public Reading analyze(Map<EvidenceKind, byte[]> pictures) {
             if (down) throw new IdentityVerificationProvider.Unavailable("ENGINE_UNREACHABLE");

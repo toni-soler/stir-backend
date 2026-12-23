@@ -24,14 +24,15 @@ public class IdentityService {
             .stream().findFirst();
     }
 
-    /** Active, in date, genuinely signed, and not from a provider marked as compromised. Anything less is no credential. */
+    /** Active, in date, genuinely signed for the account that holds the subject, and not from a provider marked as compromised. Anything less is no credential. */
     public Optional<CredentialVerifier.Verified> current(UUID subjectId) {
         if (subjectId == null) return Optional.empty();
         UUID tenant = IdentityAccess.tenant();
-        return access.asSystem(() -> access.db.queryForList("select c.canonical_json,c.signature,c.signing_key_version from stir.identity_credential c where c.tenant_id=? and c.subject_id=? "
+        return access.asSystem(() -> access.db.queryForList("select c.canonical_json,c.signature,c.signing_key_version,s.user_id from stir.identity_credential c "
+                + "join stir.identity_subject s on s.tenant_id=c.tenant_id and s.id=c.subject_id where c.tenant_id=? and c.subject_id=? "
                 + "and c.status='ACTIVE' and not exists (select 1 from stir.identity_provider_state p where p.tenant_id=c.tenant_id and p.provider=c.provider and p.status='COMPROMISED')", tenant, subjectId))
             .stream().findFirst()
-            .flatMap(c -> verifier.verify((String) c.get("canonical_json"), (String) c.get("signature"), (Integer) c.get("signing_key_version"), tenant, subjectId, access.now()));
+            .flatMap(c -> verifier.verify((String) c.get("canonical_json"), (String) c.get("signature"), (Integer) c.get("signing_key_version"), tenant, subjectId, (UUID) c.get("user_id"), access.now()));
     }
 
     public AssuranceLevel assurance(UUID subjectId) { return current(subjectId).map(CredentialVerifier.Verified::assurance).orElse(AssuranceLevel.IA0); }

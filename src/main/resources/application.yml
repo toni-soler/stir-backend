@@ -45,6 +45,13 @@ stir:
   identity:
     enabled: ${STIR_IDENTITY_ENABLED:false}
     keyring: ${identity_keyring:}
+    # KEYRING or OPENBAO (stir-doc OPENBAO_KYC_INTEGRATION.md). Never a fallback for each other. The AppRole's RoleID and SecretID are
+    # the secrets openbao_role_id and openbao_secret_id, read from their files at each login.
+    keys:
+      mode: ${STIR_IDENTITY_KEYS:KEYRING}
+      openbao:
+        address: ${STIR_IDENTITY_OPENBAO_ADDRESS:}
+        namespace: ${STIR_IDENTITY_OPENBAO_NAMESPACE:}
     evidence-dir: ${STIR_IDENTITY_EVIDENCE_DIR:/var/lib/stir/identity-evidence}
     engine:
       url: ${STIR_IDENTITY_ENGINE_URL:http://identity-engine:8097}

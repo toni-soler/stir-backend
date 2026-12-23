@@ -147,16 +147,17 @@ class IdentityUnitTest {
     }
     @Test void aCredentialIsBelievedOnlyWhileItsSignatureSubjectAndDatesHold() {
         var keys = keys(1, 1);
-        UUID tenant = UUID.randomUUID(), subject = UUID.randomUUID();
+        UUID tenant = UUID.randomUUID(), subject = UUID.randomUUID(), account = UUID.randomUUID();
         Instant now = Instant.now();
-        var c = new CredentialIssuer(keys, "osTRIS Identity").issue(tenant, subject, AssuranceLevel.IA2, Map.of("identityVerified", true), "DOCUMENT", now, now.plusSeconds(3600));
+        var c = new CredentialIssuer(keys, "osTRIS Identity").issue(tenant, subject, account, AssuranceLevel.IA2, Map.of("identityVerified", true), "DOCUMENT", now, now.plusSeconds(3600));
         var verifier = new CredentialVerifier(keys);
-        assertEquals(AssuranceLevel.IA2, verifier.verify(c.canonicalJson(), c.signature(), 1, tenant, subject, now).orElseThrow().assurance());
-        assertTrue(verifier.verify(c.canonicalJson().replace("IA2", "IA4"), c.signature(), 1, tenant, subject, now).isEmpty(), "a raised level");
-        assertTrue(verifier.verify(c.canonicalJson(), c.signature(), 1, tenant, UUID.randomUUID(), now).isEmpty(), "someone else's");
-        assertTrue(verifier.verify(c.canonicalJson(), c.signature(), 1, UUID.randomUUID(), subject, now).isEmpty(), "another community's");
-        assertTrue(verifier.verify(c.canonicalJson(), c.signature(), 1, tenant, subject, now.plusSeconds(3601)).isEmpty(), "out of date");
-        assertTrue(new CredentialVerifier(keys(2, 2)).verify(c.canonicalJson(), c.signature(), 1, tenant, subject, now).isEmpty(), "signed by a key removed after a leak");
+        assertEquals(AssuranceLevel.IA2, verifier.verify(c.canonicalJson(), c.signature(), 1, tenant, subject, account, now).orElseThrow().assurance());
+        assertTrue(verifier.verify(c.canonicalJson().replace("IA2", "IA4"), c.signature(), 1, tenant, subject, account, now).isEmpty(), "a raised level");
+        assertTrue(verifier.verify(c.canonicalJson(), c.signature(), 1, tenant, UUID.randomUUID(), account, now).isEmpty(), "someone else's");
+        assertTrue(verifier.verify(c.canonicalJson(), c.signature(), 1, UUID.randomUUID(), subject, account, now).isEmpty(), "another community's");
+        assertTrue(verifier.verify(c.canonicalJson(), c.signature(), 1, tenant, subject, UUID.randomUUID(), now).isEmpty(), "the subject moved to another account");
+        assertTrue(verifier.verify(c.canonicalJson(), c.signature(), 1, tenant, subject, account, now.plusSeconds(3601)).isEmpty(), "out of date");
+        assertTrue(new CredentialVerifier(keys(2, 2)).verify(c.canonicalJson(), c.signature(), 1, tenant, subject, account, now).isEmpty(), "signed by a key removed after a leak");
         assertFalse(c.canonicalJson().matches("(?s).*(12345678|ERIKSSON|1980).*"));
     }
     @Test void abrokenKeyringStopsWithoutQuotingIt() {
@@ -213,13 +214,13 @@ class IdentityUnitTest {
     }
     @Test void theSimulatorNeverRunsInProduction() {
         var p = properties();
-        var simulated = new IdentityProperties(true, p.issuer(), "", "", p.engine(), p.retention(), p.session(), p.upload(), p.decision(), new IdentityProperties.Simulator(true, "VERIFIED"));
+        var simulated = new IdentityProperties(true, p.issuer(), "", p.keys(), "", p.engine(), p.retention(), p.session(), p.upload(), p.decision(), new IdentityProperties.Simulator(true, "VERIFIED"));
         @SuppressWarnings("unchecked") var none = (org.springframework.beans.factory.ObjectProvider<IdentityVerificationProvider>) org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class);
         org.mockito.Mockito.when(none.orderedStream()).thenAnswer(i -> java.util.stream.Stream.empty());
         var access = new IdentityAccess(null, Clock.systemUTC());
-        assertThrows(IllegalStateException.class, () -> new IdentityConfiguration().identityProviders(access, simulated, new FakeEngine(), none, true));
-        assertEquals(2, new IdentityConfiguration().identityProviders(access, simulated, new FakeEngine(), none, false).all().size());
-        assertEquals(1, new IdentityConfiguration().identityProviders(access, p, new FakeEngine(), none, true).all().size());
-        assertThrows(IllegalStateException.class, () -> new IdentityConfiguration().identityKeys(p), "enabled without a keyring");
+        assertThrows(IllegalStateException.class, () -> new IdentityConfiguration().identityProviders(access, simulated, new FakeEngine(), keys(1, 1), none, true));
+        assertEquals(2, new IdentityConfiguration().identityProviders(access, simulated, new FakeEngine(), keys(1, 1), none, false).all().size());
+        assertEquals(1, new IdentityConfiguration().identityProviders(access, p, new FakeEngine(), keys(1, 1), none, true).all().size());
+        assertThrows(IllegalStateException.class, () -> new IdentityConfiguration().identityKeys(p, new io.micrometer.core.instrument.simple.SimpleMeterRegistry()), "enabled without a keyring");
     }
 }

@@ -177,15 +177,18 @@ public class IdentityVerificationService {
     }
 
     /**
-     * Keeps a sanitised picture, encrypted. Returns false, and keeps nothing, when a picture of the person is a file that
-     * was sent before: a selfie is taken for one session and is worth nothing in another.
+     * Keeps a sanitised picture, encrypted. Returns false, and keeps nothing, when a picture of the person has the
+     * pixels of one sent before: a selfie is taken for one session and is worth nothing in another.
      */
-    public boolean keep(CurrentUser user, UUID id, EvidenceKind kind, byte[] received, byte[] clean) {
+    public boolean keep(CurrentUser user, UUID id, EvidenceKind kind, byte[] clean) {
         Row row = own(user, id);
-        if (!"COLLECTING".equals(row.status())) throw IdentityErrors.of(CONFLICT, "IDENTITY_SESSION_EXPIRED", "this session is over; start again");
         UUID tenant = IdentityAccess.tenant();
         return access.asSystem(() -> {
-            byte[] content = sha256(received);
+            // Held until this ends: a picture cannot be exchanged once the verification has been submitted.
+            if (!"COLLECTING".equals(access.db.queryForObject("select status from stir.identity_verification where id=? for update", String.class, id)))
+                throw IdentityErrors.of(CONFLICT, "IDENTITY_SESSION_EXPIRED", "this session is over; start again");
+            // What was drawn and not what was sent: other metadata, a trailer or another container do not make it another picture.
+            byte[] content = sha256(clean);
             boolean otherSubject = false, before = false;
             for (int version : keys.macVersions()) {
                 for (var seen : access.db.queryForList("select subject_id,verification_id,kind from stir.identity_evidence where tenant_id=? and content_mac=?", tenant, keys.mac(version, mac(tenant), content))) {
@@ -253,12 +256,14 @@ public class IdentityVerificationService {
             for (var v : access.db.queryForList("select provider,provider_reference from stir.identity_verification where subject_id=? and provider_reference is not null", subject))
                 providers.all().stream().filter(p -> p.descriptor().key().equals(v.get("provider"))).forEach(p -> p.cancel((String) v.get("provider_reference")));
             credentials.revoke(Actor.SUBJECT, "subject_id", subject, "ERASED");
-            access.db.update("delete from stir.identity_credential where subject_id=?", subject);
-            access.db.update("update stir.identity_verification set document_type=null,document_country=null,declared_type=null,declared_country=null,claims_json=null,face_score=null,provider_reference=null "
-                + "where subject_id=?", subject);
+            access.db.update("update stir.identity_verification set document_type=null,document_country=null,declared_type=null,declared_country=null,claims_json=null,face_score=null,provider_reference=null,"
+                + "erasure_salt=null where subject_id=?", subject);
             access.db.update("update stir.identity_document_fingerprint set retain_until=? where subject_id=?", Timestamp.from(access.now().plus(properties.retention().erasedFingerprint())), subject);
             access.audit(Actor.SUBJECT, subject, null, "SUBJECT_ERASED", "OK");
-            access.db.update("update stir.identity_subject set user_id=null,status='ERASED',erased_at=? where id=?", access.stamp(), subject);
+            access.db.update("update stir.identity_subject set user_id=null,status='ERASED',erased_at=?,erasure_salt=null where id=?", access.stamp(), subject);
+            // Only now: the database keeps a credential for as long as its subject has an account.
+            access.db.update("delete from stir.identity_credential where subject_id=?", subject);
+            credentials.forget(person);
         });
     }
 

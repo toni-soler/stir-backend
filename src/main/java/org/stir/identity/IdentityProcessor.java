@@ -12,6 +12,7 @@ import org.springframework.http.HttpStatus;
 import org.stir.identity.IdentityAccess.Actor;
 import org.stir.identity.evidence.EvidenceKind;
 import org.stir.identity.evidence.UploadInspector;
+import org.stir.identity.keys.KeyServiceUnavailable;
 import org.stir.identity.provider.IdentityEngine;
 import org.stir.identity.provider.IdentityVerificationProvider;
 import org.stir.identity.provider.ProviderOutcome;
@@ -54,7 +55,7 @@ public class IdentityProcessor implements AutoCloseable {
             throw IdentityErrors.of(HttpStatus.SERVICE_UNAVAILABLE, "IDENTITY_UNAVAILABLE", "identity verification is not available now");
         }
         try {
-            if (!verifications.keep(user, verification, kind, received, clean)) {
+            if (!verifications.keep(user, verification, kind, clean)) {
                 meters.counter("stir.identity.replay.suspected").increment();
                 throw IdentityErrors.of(HttpStatus.CONFLICT, "IDENTITY_PICTURE_USED", "this picture was used before; take a new one");
             }
@@ -77,7 +78,9 @@ public class IdentityProcessor implements AutoCloseable {
     }
 
     public void process(UUID verification) {
-        var claimed = results.claim(verification, STUCK).orElse(null);
+        IdentityResultService.Claimed claimed;
+        try { claimed = results.claim(verification, STUCK).orElse(null); }
+        catch (KeyServiceUnavailable down) { waiting(down); return; }  // rolled back: it stays submitted and the sweep asks again
         if (claimed == null) return;
         long started = System.nanoTime();
         try {
@@ -92,10 +95,19 @@ public class IdentityProcessor implements AutoCloseable {
         } catch (IdentityVerificationProvider.Unavailable down) {
             meters.counter("stir.identity.provider.unavailable", "provider", claimed.provider()).increment();
             if (results.providerFailed(claimed, down.getMessage())) purge.purgeVerification(verification, Actor.SYSTEM, "FAILED");
+        } catch (KeyServiceUnavailable down) {
+            // Checked but not signed or compared: nothing of the result was kept, and it is not an attempt of the person's.
+            waiting(down);
+            results.postpone(claimed);
         } finally {
             claimed.evidence().pictures().values().forEach(picture -> Arrays.fill(picture, (byte) 0));
             meters.timer("stir.identity.processing").record(System.nanoTime() - started, TimeUnit.NANOSECONDS);
         }
+    }
+
+    private void waiting(KeyServiceUnavailable down) {
+        meters.counter("stir.identity.keyservice.waiting", "reason", down.code()).increment();
+        log.warn("Identity verification waits for the key service: {}", down.code());
     }
 
     @Override public void close() { workers.shutdown(); }

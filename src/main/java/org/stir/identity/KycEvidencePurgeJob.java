@@ -7,6 +7,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.stir.identity.keys.KeyServiceUnavailable;
 
 /**
  * Every minute, for every community: retention, and whatever waits to be processed. It keeps running when identity
@@ -39,10 +40,13 @@ public class KycEvidencePurgeJob {
         try {
             int files = purge.sweepFiles();
             if (files > 0) { meters.counter("stir.identity.files.orphaned").increment(files); log.warn("Identity evidence files removed by age alone: {}", files); }
+            // Destroying comes first and needs no key: a key service that is down delays results, never a deletion.
             for (UUID tenant : tenants.all()) IdentityProcessor.as(tenant, () -> {
                 var sweep = purge.sweep(IdentityProcessor.STUCK);
                 if (sweep.evidencePurged() > 0) meters.counter("stir.identity.evidence.purged.late").increment(sweep.evidencePurged());
                 sweep.toProcess().forEach(verification -> processor.enqueue(tenant, verification));
+                try { purge.rewrap(); }
+                catch (KeyServiceUnavailable down) { log.warn("Identity picture keys not moved to the new version: {}", down.code()); }
             });
         } catch (RuntimeException e) { log.error("Identity retention job failed: {}", e.getClass().getSimpleName()); }
     }

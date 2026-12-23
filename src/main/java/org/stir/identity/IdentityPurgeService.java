@@ -85,6 +85,24 @@ public class IdentityPurgeService {
             return new Sweep(abandoned.size(), unreviewed.size(), purged, expired.size(), waiting);
         });
     }
+    /**
+     * Moves the keys of the pictures still in use to the active wrapping version. Once done, destroying the old version in the
+     * key service makes every earlier copy of a wrapped key (a dead row, the write-ahead log, a snapshot) useless for ever.
+     */
+    public int rewrap() {
+        return access.asSystem(() -> {
+            var rows = access.db.queryForList("select id,kind,wrapped_key,key_version from stir.identity_evidence where status not in ('PURGED','PURGE_PENDING') and retain_until>? limit 200", access.stamp());
+            if (rows.isEmpty()) return 0;
+            int active = vault.keyVersion(), moved = 0;
+            for (var e : rows) {
+                if ((Integer) e.get("key_version") == active) continue;
+                var sealed = vault.rewrap(IdentityAccess.tenant(), (UUID) e.get("id"), org.stir.identity.evidence.EvidenceKind.valueOf((String) e.get("kind")), (byte[]) e.get("wrapped_key"), (Integer) e.get("key_version"));
+                if (sealed != null) moved += access.db.update("update stir.identity_evidence set wrapped_key=?,key_version=? where id=? and key_version=? and wrapped_key is not null",
+                    sealed.wrappedKey(), sealed.keyVersion(), e.get("id"), e.get("key_version"));
+            }
+            return moved;
+        });
+    }
     private Timestamp before(Duration age) { return Timestamp.from(access.now().minus(age)); }
 
     /** Files older than any picture may be, whatever the database says or does not say about them. */

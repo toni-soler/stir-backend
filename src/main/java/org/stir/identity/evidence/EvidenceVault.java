@@ -39,6 +39,15 @@ public final class EvidenceVault {
         try { return LocalKeyManagementService.open(new SecretKeySpec(key, "AES"), sealed, context); }
         finally { Arrays.fill(key, (byte) 0); }
     }
+    /** The same picture with its key wrapped under the active version, or null when it already is. The file is not touched. */
+    public Sealed rewrap(UUID tenant, UUID id, EvidenceKind kind, byte[] wrappedKey, int keyVersion) {
+        if (keyVersion == keys.wrappingVersion()) return null;
+        var key = keys.rewrap(wrappedKey, keyVersion, context(tenant, id, kind));
+        Arrays.fill(key.plaintext(), (byte) 0);
+        return new Sealed(key.wrapped(), key.version());
+    }
+    public int keyVersion() { return keys.wrappingVersion(); }
+    public boolean exists(UUID id) { return store.exists(id); }
     public boolean destroy(UUID id) { return store.delete(id); }
     public EvidenceStore files() { return store; }
 }

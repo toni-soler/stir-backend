@@ -33,7 +33,9 @@ import org.stir.reference.IdentityRequirementPolicyService;
 public class IdentityConfiguration {
     private static final Logger log = LoggerFactory.getLogger(IdentityConfiguration.class);
 
-    @Bean KeyManagementService identityKeys(IdentityProperties p) {
+    @Bean KeyManagementService identityKeys(IdentityProperties p, MeterRegistry meters) {
+        // Chosen by configuration and never by what happens to answer. OpenBao down is identity verification paused, not another key.
+        if (p.keys().mode() == IdentityProperties.KeyMode.OPENBAO) return new OpenBaoKeyManagementService(p.keys().openbao(), p.keyring(), meters);
         if (!p.keyring().isBlank()) return new LocalKeyManagementService(p.keyring());
         // Never an improvised key: evidence or credentials made with one would be lost at the next restart.
         if (p.enabled()) throw new IllegalStateException("stir.identity.enabled=true needs the identity_keyring secret (stir-main scripts/initialize.py)");
@@ -48,7 +50,7 @@ public class IdentityConfiguration {
         return new HttpIdentityEngine(p.engine());
     }
     @Bean IdentityAccess identityAccess(JdbcTemplate db) { return new IdentityAccess(db, Clock.systemUTC()); }
-    @Bean IdentityProviders identityProviders(IdentityAccess access, IdentityProperties p, IdentityEngine engine, ObjectProvider<IdentityVerificationProvider> external,
+    @Bean IdentityProviders identityProviders(IdentityAccess access, IdentityProperties p, IdentityEngine engine, KeyManagementService keys, ObjectProvider<IdentityVerificationProvider> external,
             @Value("${stir.production-checks.enabled:false}") boolean production) {
         var providers = new ArrayList<IdentityVerificationProvider>(List.of(new InternalIdentityProvider(engine, p.decision(), access.clock)));
         providers.addAll(external.orderedStream().toList());
@@ -57,7 +59,7 @@ public class IdentityConfiguration {
             log.warn("The simulated external identity provider is ON: its verifications prove nothing");
             providers.add(new SimulatedExternalProvider(p.simulator().outcome(), access.clock));
         }
-        return new IdentityProviders(access, p.enabled(), providers);
+        return new IdentityProviders(access, p.enabled(), keys::available, providers);
     }
     @Bean IdentityService identityService(IdentityAccess access, KeyManagementService keys) { return new IdentityService(access, new CredentialVerifier(keys)); }
     @Bean IdentityCredentialService identityCredentials(IdentityAccess access, KeyManagementService keys, IdentityProperties p, ObjectProvider<IdentityProofPublisher> proofs, NotificationService notifications) {
@@ -71,8 +73,8 @@ public class IdentityConfiguration {
     @Bean IdentityResultService identityResults(IdentityAccess access, IdentityProviders providers, IdentityCredentialService credentials, KeyManagementService keys, EvidenceVault vault, IdentityProperties p) {
         return new IdentityResultService(access, providers, credentials, new IdentityVerificationDecisionEngine(), keys, vault, p);
     }
-    @Bean IdentityReviewService identityReviews(IdentityAccess access, IdentityResultService results, IdentityCredentialService credentials, IdentityPurgeService purge, EvidenceVault vault, IdentityProperties p) {
-        return new IdentityReviewService(access, results, credentials, purge, vault, p);
+    @Bean IdentityReviewService identityReviews(IdentityAccess access, IdentityProviders providers, IdentityResultService results, IdentityCredentialService credentials, IdentityPurgeService purge, EvidenceVault vault, IdentityProperties p) {
+        return new IdentityReviewService(access, providers, results, credentials, purge, vault, p);
     }
     @Bean IdentityAdminService identityAdmin(IdentityAccess access, IdentityProviders providers, IdentityCredentialService credentials, IdentityPurgeService purge, KeyManagementService keys, IdentityEngine engine) {
         return new IdentityAdminService(access, providers, credentials, purge, keys, engine);
@@ -96,6 +98,8 @@ public class IdentityConfiguration {
         @Override public boolean available() { return false; }
         @Override public DataKey newDataKey(byte[] context) { throw none(); }
         @Override public byte[] unwrap(byte[] wrapped, int version, byte[] context) { throw none(); }
+        @Override public int wrappingVersion() { throw none(); }
+        @Override public DataKey rewrap(byte[] wrapped, int version, byte[] context) { throw none(); }
         @Override public Tag mac(String purpose, byte[] message) { throw none(); }
         @Override public String mac(int version, String purpose, byte[] message) { throw none(); }
         @Override public Set<Integer> macVersions() { return Set.of(); }
@@ -106,6 +110,7 @@ public class IdentityConfiguration {
     private static final class NoEvidence implements EvidenceStore {
         @Override public void put(UUID id, byte[] sealed) { throw new IllegalStateException("No identity evidence directory"); }
         @Override public byte[] get(UUID id) { return null; }
+        @Override public boolean exists(UUID id) { return false; }
         @Override public boolean delete(UUID id) { return true; }
         @Override public int deleteWrittenBefore(Instant limit) { return 0; }
         @Override public long countWrittenBefore(Instant limit) { return 0; }

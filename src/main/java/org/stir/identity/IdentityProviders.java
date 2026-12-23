@@ -3,6 +3,7 @@ package org.stir.identity;
 import static org.springframework.http.HttpStatus.*;
 
 import java.util.*;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import org.stir.identity.provider.IdentityVerificationProvider;
 
@@ -10,10 +11,11 @@ import org.stir.identity.provider.IdentityVerificationProvider;
 public class IdentityProviders {
     private final IdentityAccess access;
     private final boolean enabled;
+    private final BooleanSupplier keys;
     private final Map<String, IdentityVerificationProvider> byKey;
 
-    public IdentityProviders(IdentityAccess access, boolean enabled, List<IdentityVerificationProvider> providers) {
-        this.access = access; this.enabled = enabled;
+    public IdentityProviders(IdentityAccess access, boolean enabled, BooleanSupplier keys, List<IdentityVerificationProvider> providers) {
+        this.access = access; this.enabled = enabled; this.keys = keys;
         byKey = providers.stream().collect(Collectors.toMap(p -> p.descriptor().key(), p -> p, (a, b) -> a, LinkedHashMap::new));
     }
 
@@ -29,10 +31,13 @@ public class IdentityProviders {
         return access.db.queryForList("select status from stir.identity_provider_state where tenant_id=? and provider=?", String.class, IdentityAccess.tenant(), key)
             .stream().findFirst().orElse("ENABLED");
     }
-    public boolean available() {
+    /** Switched on here, whether or not the keys can be used this minute. */
+    private boolean offered() {
         var settings = settings();
         return enabled && settings.enabled() && byKey.containsKey(settings.provider()) && "ENABLED".equals(state(settings.provider()));
     }
+    /** Nothing begins while the keys cannot be used: a picture could not be kept safely nor a result signed. */
+    public boolean available() { return offered() && keys.getAsBoolean(); }
     /** The provider that takes new verifications now, or a refusal that says only that there is none. */
     public IdentityVerificationProvider current() {
         if (!available()) throw IdentityErrors.of(SERVICE_UNAVAILABLE, "IDENTITY_UNAVAILABLE", "identity verification is not available now");
@@ -46,6 +51,6 @@ public class IdentityProviders {
     public Collection<IdentityVerificationProvider> all() { return byKey.values(); }
     /** The highest level a person could reach here today; a requirement above it would lock everyone out. */
     public AssuranceLevel reachable() {
-        return available() ? byKey.get(settings().provider()).descriptor().assurance().stream().max(Comparator.naturalOrder()).orElse(AssuranceLevel.IA0) : AssuranceLevel.IA0;
+        return offered() ? byKey.get(settings().provider()).descriptor().assurance().stream().max(Comparator.naturalOrder()).orElse(AssuranceLevel.IA0) : AssuranceLevel.IA0;
     }
 }

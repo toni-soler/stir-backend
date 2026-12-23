@@ -65,6 +65,9 @@ public class IdentityAdminService {
         if (person == null || roles == null) throw IdentityErrors.of(BAD_REQUEST, "IDENTITY_OPERATOR_INVALID", "choose a person and their roles");
         if (!roles.isEmpty() && access.db.queryForList("select 1 from idax_core.tenant_user tu join idax_core.app_user au on au.user_id=tu.user_id where tu.tenant_id=? and tu.user_id=? and au.is_active", tenant, person).isEmpty())
             throw IdentityErrors.of(BAD_REQUEST, "IDENTITY_OPERATOR_INVALID", "only a member of this community can be named");
+        // Seeing people's documents is never something one gives oneself, nor adds to running the service.
+        if (roles.contains(KYC_REVIEWER) && (person.equals(authority) || roles.size() > 1))
+            throw IdentityErrors.of(CONFLICT, "IDENTITY_REVIEWER_SEPARATE", "a reviewer is named by somebody else and holds no other role");
         // The settings row also tells the retention job that this community exists.
         access.db.update("insert into stir.identity_settings(tenant_id,updated_by_user_id,updated_at) values (?,?,?) on conflict do nothing", tenant, authority, access.stamp());
         Set<Role> now = access.roles(person);
@@ -144,6 +147,7 @@ public class IdentityAdminService {
             var version = engine.versions();
             out.put("engine", version == null ? Map.of("reachable", false) : version);
             out.put("keys", keys.describe());
+            out.put("evidenceByKeyVersion", access.asSystem(() -> access.db.queryForList("select key_version as version,count(*) as count from stir.identity_evidence where tenant_id=? and status<>'PURGED' group by 1 order by 1", tenant)));
             out.put("fingerprintsByKeyVersion", access.asSystem(() -> access.db.queryForList("select fingerprint_version as version,count(*) as count from stir.identity_document_fingerprint where tenant_id=? group by 1 order by 1", tenant)));
             out.put("settings", settings());
             return out;

@@ -66,6 +66,14 @@ public class IdentityResultService {
         });
     }
 
+    /** The keys could not be used after the pictures were checked: back to where it was, without spending an attempt. */
+    public void postpone(Claimed c) {
+        access.asSystem(() -> {
+            if (access.db.update("update stir.identity_verification set status='SUBMITTED',attempts=greatest(attempts-1,0) where id=? and status='PROCESSING'", c.id()) == 1)
+                access.audit(Actor.SYSTEM, c.subject(), c.id(), "KEY_SERVICE_UNAVAILABLE", "WAITING");
+        });
+    }
+
     /** The provider did not answer. Tried again later, a few times; then the person is told to try again, never rejected. */
     public boolean providerFailed(Claimed c, String errorCode) {
         return access.asSystem(() -> {

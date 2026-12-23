@@ -8,6 +8,7 @@ public interface EvidenceStore {
     void put(UUID id, byte[] sealed);
     /** Null when there is nothing under this id. */
     byte[] get(UUID id);
+    boolean exists(UUID id);
     /** True when nothing is left under this id. */
     boolean delete(UUID id);
     /** Deletes whatever was written before {@code limit}, whoever it belongs to: the net under every other rule. */

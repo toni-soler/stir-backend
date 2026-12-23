@@ -37,7 +37,8 @@ public class IdentityCredentialService {
                 if (stronger) { access.audit(actor, subject, verification, "CREDENTIAL_KEPT", level.name()); return; }
                 access.db.update("update stir.identity_credential set status='SUPERSEDED',ended_at=?,end_reason='RENEWED' where id=?", access.stamp(), active.getFirst().get("id"));
             }
-            var c = issuer.issue(IdentityAccess.tenant(), subject, level, claims, method, access.now(), expires);
+            UUID holder = access.db.queryForObject("select user_id from stir.identity_subject where id=? and status='ACTIVE'", UUID.class, subject);
+            var c = issuer.issue(IdentityAccess.tenant(), subject, holder, level, claims, method, access.now(), expires);
             access.db.update("insert into stir.identity_credential(id,tenant_id,subject_id,verification_id,provider,assurance_level,canonical_json,digest_sha256,signature,"
                     + "signing_key_version,credential_version,issued_at,expires_at,status) values (?,?,?,?,?,?,?,?,?,?,?,?,?,'ACTIVE')",
                 c.id(), c.tenant(), subject, verification, provider, level.name(), c.canonicalJson(), c.digest(), c.signature(), c.signingKeyVersion(), c.credentialVersion(),
@@ -71,6 +72,9 @@ public class IdentityCredentialService {
     public void tell(UUID user) {
         if (user != null) notifications.create(IdentityAccess.tenant(), user, "IDENTITY_UPDATED", "IDENTITY", user);
     }
+
+    /** An erased person's notices carry the hour of each step, which the records left behind carry too. */
+    void forget(UUID user) { access.db.update("delete from stir.notification where tenant_id=? and recipient_user_id=? and type='IDENTITY_UPDATED'", IdentityAccess.tenant(), user); }
 
     /** After the commit, and never in the way of it: a ledger that is down loses a proof, not a verification. */
     private void publish(IdentityProof proof) {
