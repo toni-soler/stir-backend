@@ -8,6 +8,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import org.stir.identity.RequiresIdentity;
 import org.stir.participant.ParticipantProfileRepository;
 import static org.springframework.http.HttpStatus.*;
 
@@ -81,6 +82,7 @@ public class EconomicActivationService {
      * DeviceCredentialService.addDevice() (see MyEconomicProfile's UI flow), which binds its own
      * new credential to the SAME already-active controller.
      */
+    @RequiresIdentity(org.stir.reference.IdentityRequirementPolicyService.Operation.ECONOMIC_ACTIVATION)
     public ActivationView activate(CurrentUser user, String publicKeyBase64url) {
         UUID tenant = tenant(), owner = owner(user);
         var existing = participantBindings.findByTenantIdAndUserId(tenant, owner);

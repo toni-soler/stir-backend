@@ -20,6 +20,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import org.stir.identity.RequiresIdentity;
 import org.stir.negotiation.Agreement;
 import org.stir.negotiation.AgreementRepository;
 import org.stir.negotiation.AgreementSnapshotRepository;
@@ -150,6 +151,7 @@ public class TradeService {
      * never itself verifies the signature; it only relays whatever the caller claims signed to
      * osTRIS, which is the sole authority on whether that credential's signature actually checks
      * out and is currently eligible. */
+    @RequiresIdentity(org.stir.reference.IdentityRequirementPolicyService.Operation.TRADE_SIGN)
     public TradeView authorize(CurrentUser user, UUID agreementId, UUID credentialId, String signatureBase64url) {
         UUID tenant = tenant(), actor = actor(user);
         var agreement = partyAgreement(tenant, agreementId, actor);

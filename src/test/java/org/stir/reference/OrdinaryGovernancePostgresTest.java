@@ -26,7 +26,7 @@ import static org.mockito.Mockito.*;
 class OrdinaryGovernancePostgresTest {
     @Container static PostgreSQLContainer<?> db=new PostgreSQLContainer<>("postgres:17-alpine");
     Connection connection; JdbcTemplate jdbc; ReferenceService reference; OrdinaryGovernanceService governance;
-    CreditFloorPolicyService creditFloor; CommunityCharterService charter; EssentialNeedsPolicyService essentialNeeds; org.stir.economic.EconomicActivationService economics; OstrisClient ostris; UUID unit=UUID.randomUUID();
+    CreditFloorPolicyService creditFloor; CommunityCharterService charter; EssentialNeedsPolicyService essentialNeeds; IdentityRequirementPolicyService identityRequirements; org.stir.economic.EconomicActivationService economics; OstrisClient ostris; UUID unit=UUID.randomUUID();
     UUID tenant=UUID.randomUUID(), userId=UUID.randomUUID(), community;
     UUID m1=UUID.randomUUID(), m2=UUID.randomUUID(), m3=UUID.randomUUID(), m4=UUID.randomUUID();
     CurrentUser proposer, superadmin;
@@ -46,7 +46,7 @@ class OrdinaryGovernancePostgresTest {
         creditFloor=new CreditFloorPolicyService(jdbc,reference,economics,ostris);
         charter=new CommunityCharterService(jdbc,reference);
         essentialNeeds=new EssentialNeedsPolicyService(jdbc,reference);
-        governance=new OrdinaryGovernanceService(jdbc,reference,new RetentionService(jdbc,reference),creditFloor,charter,essentialNeeds);
+        governance=new OrdinaryGovernanceService(jdbc,reference,new RetentionService(jdbc,reference),creditFloor,charter,essentialNeeds,identityRequirements=new IdentityRequirementPolicyService(jdbc,reference,java.util.Optional.of(()->org.stir.identity.AssuranceLevel.IA3)));
         proposer=mock(CurrentUser.class); when(proposer.getUserId()).thenReturn(userId);
         superadmin=mock(CurrentUser.class); when(superadmin.getUserId()).thenReturn(UUID.randomUUID()); when(superadmin.isSuperuser()).thenReturn(true);
         community=UUID.randomUUID();
@@ -213,6 +213,28 @@ class OrdinaryGovernancePostgresTest {
         governance.execute(proposer,proposalId);
         assertEquals("RESERVE",essentialNeeds.category("FOOD").get("access")); assertEquals(2,essentialNeeds.category("FOOD").get("policyVersion"));
         assertThrows(Exception.class,()->jdbc.update("update stir.essential_needs_policy set categories_json='[]' where tenant_id=?",tenant),"append-only");
+    }
+
+    // --- Identity requirements (IDENTITY_VERIFICATION.md) ---
+    @Test void whatNeedsAnIdentityChangesOnlyByVoteOnceGovernanceIsOn() throws Exception {
+        LocalDate review=LocalDate.now(ZoneOffset.UTC).plusDays(120);
+        var publish=IdentityRequirementPolicyService.Operation.LISTING_PUBLISH; var high=IdentityRequirementPolicyService.Operation.HIGH_VALUE_TRADE;
+        var request=new IdentityRequirementPolicyService.PolicyRequest(List.of(new IdentityRequirementPolicyService.Rule(publish,org.stir.identity.AssuranceLevel.IA2,null,null),
+            new IdentityRequirementPolicyService.Rule(high,org.stir.identity.AssuranceLevel.IA3,30,"500")),"To know there is a person behind",review);
+        assertEquals(400,status(()->identityRequirements.setDirect(proposer,new IdentityRequirementPolicyService.PolicyRequest(
+            List.of(new IdentityRequirementPolicyService.Rule(high,org.stir.identity.AssuranceLevel.IA3,null,null)),"x",review))),"a high value needs its amount");
+        assertThrows(AccessDeniedException.class,()->identityRequirements.setDirect(superadmin,request));
+        governance.setEnabled(proposer,community,true);
+        assertEquals(409,status(()->identityRequirements.setDirect(proposer,request)));
+        assertThrows(AccessDeniedException.class,()->governance.proposeIdentityRequirementChange(superadmin,community,request));
+        UUID proposalId=UUID.fromString(governance.proposeIdentityRequirementChange(proposer,community,request).get("id").toString());
+        assertTrue(identityRequirements.rule(publish).isEmpty(),"a proposal asks nobody for anything");
+        governance.vote(as(m1),proposalId,"APPROVE"); governance.vote(as(m2),proposalId,"APPROVE"); governance.vote(as(m3),proposalId,"APPROVE");
+        expireVotingWindow(proposalId);
+        governance.execute(proposer,proposalId);
+        assertEquals(new IdentityRequirementPolicyService.Rule(high,org.stir.identity.AssuranceLevel.IA3,30,"500"),identityRequirements.rule(high).orElseThrow());
+        assertEquals("ORDINARY_GOVERNANCE",identityRequirements.current().get("decided_via"));
+        assertThrows(Exception.class,()->jdbc.update("update stir.identity_requirement_policy set rules_json='[]' where tenant_id=?",tenant),"append-only");
     }
 
     @Test void fullLifecycleApprovedProposalPublishesExactlyTheVotedReference() throws Exception {

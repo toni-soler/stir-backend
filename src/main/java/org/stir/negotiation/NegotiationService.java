@@ -11,6 +11,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import org.stir.identity.RequiresIdentity;
 import org.stir.listing.Listing;
 import org.stir.listing.ListingRepository;
 import org.stir.listing.ListingRevisionRepository;
@@ -93,6 +94,7 @@ public class NegotiationService {
         return "ACCEPTED".equals(negotiation.status) ? agreements.findByNegotiationId(negotiation.id).map(a->a.id).orElse(null) : null;
     }
 
+    @RequiresIdentity(org.stir.reference.IdentityRequirementPolicyService.Operation.OFFER_MAKE)
     public NegotiationDetail open(CurrentUser user, UUID listingId, OfferRequest request) {
         UUID tenant=tenant(), initiator=actor(user);
         var listing=lockedActiveListing(tenant,listingId);

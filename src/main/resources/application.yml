@@ -40,6 +40,31 @@ stir:
     rp-id: ${STIR_WEBAUTHN_RP_ID:localhost}
     rp-name: ${STIR_WEBAUTHN_RP_NAME:STIR}
     allowed-origins: ${STIR_WEBAUTHN_ALLOWED_ORIGINS:http://localhost:8089}
+  # Identity verification (stir-doc IDENTITY_VERIFICATION.md). Off unless enabled; every period and limit has a
+  # conservative default in IdentityProperties. The keyring and the token are secrets, never values here.
+  identity:
+    enabled: ${STIR_IDENTITY_ENABLED:false}
+    keyring: ${identity_keyring:}
+    # KEYRING or OPENBAO (stir-doc OPENBAO_KYC_INTEGRATION.md). Never a fallback for each other. The AppRole's RoleID and SecretID are
+    # the secrets openbao_role_id and openbao_secret_id, read from their files at each login.
+    keys:
+      mode: ${STIR_IDENTITY_KEYS:KEYRING}
+      openbao:
+        address: ${STIR_IDENTITY_OPENBAO_ADDRESS:}
+        namespace: ${STIR_IDENTITY_OPENBAO_NAMESPACE:}
+    evidence-dir: ${STIR_IDENTITY_EVIDENCE_DIR:/var/lib/stir/identity-evidence}
+    engine:
+      url: ${STIR_IDENTITY_ENGINE_URL:http://identity-engine:8097}
+      token: ${identity_engine_token:}
+    retention:
+      evidence: ${STIR_IDENTITY_RETENTION_EVIDENCE:2h}
+      failed-evidence: ${STIR_IDENTITY_RETENTION_FAILED_EVIDENCE:0s}
+      manual-review: ${STIR_IDENTITY_RETENTION_MANUAL_REVIEW:3d}
+      audit: ${STIR_IDENTITY_RETENTION_AUDIT:730d}
+      credentials: ${STIR_IDENTITY_RETENTION_CREDENTIALS:365d}
+    simulator:
+      enabled: ${STIR_IDENTITY_SIMULATOR:false}
+      outcome: ${STIR_IDENTITY_SIMULATOR_OUTCOME:VERIFIED}
   instance:
     version: 0.5.0-rc1
     site-name: ${STIR_SITE_NAME:STIR}
