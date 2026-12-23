@@ -30,9 +30,10 @@ public class OrdinaryGovernanceService {
     private final CreditFloorPolicyService creditFloor;
     private final CommunityCharterService charter;
     private final EssentialNeedsPolicyService essentialNeeds;
+    private final IdentityRequirementPolicyService identityRequirements;
     public OrdinaryGovernanceService(JdbcTemplate db, ReferenceService reference, RetentionService retention, CreditFloorPolicyService creditFloor,
-            CommunityCharterService charter, EssentialNeedsPolicyService essentialNeeds) {
-        this.db=db; this.reference=reference; this.retention=retention; this.creditFloor=creditFloor; this.charter=charter; this.essentialNeeds=essentialNeeds;
+            CommunityCharterService charter, EssentialNeedsPolicyService essentialNeeds, IdentityRequirementPolicyService identityRequirements) {
+        this.db=db; this.reference=reference; this.retention=retention; this.creditFloor=creditFloor; this.charter=charter; this.essentialNeeds=essentialNeeds; this.identityRequirements=identityRequirements;
     }
 
     private Map<String,Object> one(String sql,Object...args) {
@@ -255,6 +256,19 @@ public class OrdinaryGovernanceService {
         return proposal(proposal);
     }
 
+    /** Which operations ask for a verified identity (IDENTITY_VERIFICATION.md): community-scoped like retention. */
+    public Map<String,Object> proposeIdentityRequirementChange(CurrentUser user,UUID community,IdentityRequirementPolicyService.PolicyRequest r) {
+        ReferenceService.requireCommunityAuthority(db,user,community);
+        UUID actor=ReferenceService.actor(user);
+        requireElector(community,actor);
+        var payloadMap=new LinkedHashMap<String,Object>();
+        payloadMap.put("rules",IdentityRequirementPolicyService.plain(identityRequirements.validate(r)));
+        payloadMap.put("explanation",r.explanation().trim()); payloadMap.put("reviewBy",r.reviewBy().toString());
+        String payload=ReferenceService.canonical(payloadMap);
+        UUID proposal=freezeProposal(user,community,null,"IDENTITY_REQUIREMENT_CHANGE",null,payload,identityRequirements.stateDigest());
+        return proposal(proposal);
+    }
+
     // --- Voting ---
     public Map<String,Object> vote(CurrentUser user,UUID proposalId,String choice) {
         ReferenceService.requireBoundCommunity(db,null);
@@ -327,6 +341,8 @@ public class OrdinaryGovernanceService {
             ? charter.stateDigest((UUID)proposal.get("community_id"))
             : "ESSENTIAL_NEEDS_POLICY_CHANGE".equals(type)
             ? essentialNeeds.stateDigest((UUID)proposal.get("community_id"))
+            : "IDENTITY_REQUIREMENT_CHANGE".equals(type)
+            ? identityRequirements.stateDigest()
             : policyStateDigest((UUID)proposal.get("definition_id"));
         return !current.equals(proposal.get("reference_state_digest"));
     }
@@ -388,6 +404,12 @@ public class OrdinaryGovernanceService {
                 (String)c.get("scope"),(String)c.get("access"),(String)c.get("accessNote"),(String)c.get("cost"))).toList();
             result=essentialNeeds.apply(ReferenceService.actor(user),(UUID)proposal.get("community_id"),
                 new EssentialNeedsPolicyService.PolicyRequest(categories,java.time.LocalDate.parse((String)payload.get("reviewBy"))),
+                (UUID)proposal.get("created_by"),"ORDINARY_GOVERNANCE",proposalId);
+        } else if("IDENTITY_REQUIREMENT_CHANGE".equals(type)) {
+            var payload=ReferenceService.parse((String)proposal.get("payload_json"));
+            result=identityRequirements.apply(ReferenceService.actor(user),(UUID)proposal.get("community_id"),
+                new IdentityRequirementPolicyService.PolicyRequest(IdentityRequirementPolicyService.rules(payload.get("rules")),(String)payload.get("explanation"),
+                    java.time.LocalDate.parse((String)payload.get("reviewBy"))),
                 (UUID)proposal.get("created_by"),"ORDINARY_GOVERNANCE",proposalId);
         } else if("COMMUNITY_SEED_PUBLICATION".equals(type)) {
             var payload=ReferenceService.parse((String)proposal.get("payload_json"));

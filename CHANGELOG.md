@@ -1,5 +1,9 @@
 # Changelog
 
+## Identity verification that keeps no documents
+
+`stir-doc/IDENTITY_VERIFICATION.md`. V31 adds opaque identity subjects, verifications, a signed credential with an assurance level (IA2 a document, IA3 document and person), risk signals, STIR's own operator roster and an audit trail, all without personal data; `idax_admin` has no access. Pictures are encrypted with a key each on a volume outside the database and every backup, and destroyed with the result. `identity-engine/` is a new isolated container: the only place a picture is decoded (Tesseract, YuNet, SFace; no InsightFace). Providers are replaceable; a person confirms every result unless the community decides otherwise. `IdentityService` answers other modules by level; `@RequiresIdentity` lets a community ask for one (`identity_requirement_policy`, new ordinary proposal `IDENTITY_REQUIREMENT_CHANGE`). Off by default. `audit-verifier` learns the `IDENTITY` domain and its Testcontainers matches the backend's.
+
 ## A platform administrator's refused write is a clear 403
 
 Since V17 a platform administrator's database role cannot write STIR data, which surfaced as a 500 "service unavailable". `DatabasePrivilegeErrors` answers a write refused for lack of privilege (SQLSTATE 42501) with 403: `PLATFORM_ADMIN_NOT_PARTICIPANT: ...` for a platform superuser, a plain refusal for anyone else, and logs it. Only the exception types such a refusal arrives as are handled, so other data-access handlers keep theirs.

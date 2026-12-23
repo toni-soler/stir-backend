@@ -13,7 +13,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import org.stir.attachment.AttachmentRepository;
+import org.stir.identity.RequiresIdentity;
 import org.stir.participant.ParticipantProfileRepository;
+import org.stir.reference.IdentityRequirementPolicyService.Operation;
 import org.stir.reference.ListingEvidenceAdapter;
 import static org.springframework.http.HttpStatus.*;
 
@@ -94,6 +96,7 @@ public class ListingService {
         return profiles.findByTenantIdAndUserIdIn(tenant(),ownerIds).stream()
             .collect(Collectors.toMap(profile->profile.userId,profile->profile.displayName));
     }
+    @RequiresIdentity(Operation.LISTING_PUBLISH)
     public Listing create(CurrentUser user, ListingRequest request) {
         if(request.version()!=null) throw new ResponseStatusException(BAD_REQUEST,"Version is assigned by server");
         var listing=new Listing(); listing.id=UUID.randomUUID(); listing.tenantId=tenant(); listing.ownerId=owner(user);
