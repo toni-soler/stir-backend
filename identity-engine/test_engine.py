@@ -1,9 +1,13 @@
 """Runs inside the image (docker build --target test): real OCR and real face models on synthetic
 specimens. The faces are public-domain NASA portraits fetched at build time, never committed."""
 import base64
+import ctypes
 import http.client
+import importlib.util
 import json
 import os
+import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,6 +34,48 @@ def analyze(front, back=None, selfie=None, challenge=None):
 
 def flat(result):
     return [''.join(lines) for lines in result['document']['mrz']]
+
+
+class Cage(unittest.TestCase):
+    """A job taken over by a hostile file: what it leaves behind, and what it can see."""
+    def hostile(self, worker_code):
+        folder = tempfile.mkdtemp()
+        shutil.copy('server.py', folder)
+        with open(folder + '/worker.py', 'w') as f:
+            f.write(worker_code)
+        spec = importlib.util.spec_from_file_location('hostile_server', folder + '/server.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)
+        return module
+
+    def test_nothing_a_job_leaves_running_outlives_it(self):
+        server = self.hostile("""
+import os, sys, time
+sys.stdin.read()
+for escape in range(3):
+    if os.fork() == 0:
+        os.setsid()
+        if os.fork() == 0:
+            os.close(1)
+            time.sleep(600)
+        os._exit(0)
+time.sleep(0.3)
+print('{"ok": true}')
+""")
+        before = set(server.parents())
+        self.assertEqual(server.run({'op': 'sanitize'}), {'ok': True})
+        self.assertEqual(server.strays(), [])
+        self.assertEqual({p for p in server.parents() if p not in before}, set())
+
+    def test_a_job_that_hangs_floods_or_dies_is_ended(self):
+        for code, expected in (("import time; time.sleep(600)", 'PROCESSING_TIMEOUT'), ("import os; os.abort()", 'ENGINE_ERROR'), ("print('x' * 30_000_000)", 'ENGINE_ERROR'), ("print('not json')", 'ENGINE_ERROR'),
+                               ("open('/tmp/kept', 'w').write('a face')", 'ENGINE_ERROR')):
+            server = self.hostile(code)
+            server.TIMEOUT = 3
+            self.assertEqual(server.run({'op': 'analyze'})['code'], expected, code)
+            self.assertEqual(server.strays(), [])
+        self.assertFalse(os.path.exists('/tmp/kept') and os.path.getsize('/tmp/kept'), 'a job cannot write a file')
 
 
 class Engine(unittest.TestCase):
@@ -82,6 +128,20 @@ class Engine(unittest.TestCase):
             self.assertNotIn(leak, clean)
         self.assertLessEqual(max(worker.decode(base64.b64encode(clean).decode()).shape), 2000)
 
+    def test_the_same_pixels_give_the_same_file_whatever_surrounds_them(self):
+        """What lets STIR notice a selfie sent twice with other bytes around it."""
+        raw = base64.b64decode(b64(A2))
+        comment = raw[:2] + b'\xff\xfe\x00\x08random' + raw[2:]
+        png = cv2.imencode('.png', worker.decode(base64.b64encode(raw).decode()))[1].tobytes()
+        clean = {worker.sanitize({'image': base64.b64encode(sent).decode()})['image'] for sent in (raw, raw + os.urandom(16), comment, png)}
+        self.assertEqual(len(clean), 1)
+
+    def test_only_two_decoders_ever_run(self):
+        image = np.zeros((400, 400, 3), np.uint8)
+        for kind in ('.tiff', '.bmp', '.webp', '.ppm'):
+            with self.assertRaises(worker.Refused):
+                worker.sanitize({'image': base64.b64encode(cv2.imencode(kind, image)[1].tobytes()).decode()})
+
     def test_malformed_and_tiny_images_are_refused(self):
         for content, code in ((b'not an image', 'IMAGE_UNREADABLE'), (b'\xff\xd8\xff' + os.urandom(500), 'IMAGE_UNREADABLE'),
                               (cv2.imencode('.png', np.zeros((20, 20, 3), np.uint8))[1].tobytes(), 'IMAGE_TOO_SMALL')):
@@ -119,6 +179,27 @@ class Server(unittest.TestCase):
         self.assertEqual(self.call('POST', '/v1/sanitize', {'image': b64(A2)}, 'wrong')[0], 401)
         self.assertEqual(self.call('GET', '/../etc/passwd')[0], 404)
         self.assertEqual(self.call('POST', '/v1/sanitize', {'front': 'x'})[0], 400)
+
+    def test_its_memory_is_closed_to_its_own_user(self):
+        with self.assertRaises(PermissionError):
+            open(f'/proc/{self.process.pid}/environ', 'rb').read()
+
+    def test_damaged_files_never_take_it_down(self):
+        random.seed(7)
+        good = [base64.b64decode(b64(A2)), cv2.imencode('.png', worker.shrink(A2, 500))[1].tobytes()]
+        for n in range(30):
+            damaged = bytearray(good[n % 2])
+            for _ in range(random.randrange(1, 40)):
+                damaged[random.randrange(8, len(damaged))] = random.randrange(256)
+            status, _ = self.call('POST', '/v1/sanitize', {'image': base64.b64encode(bytes(damaged[:random.randrange(200, len(damaged))])).decode()})
+            self.assertIn(status, (200, 422))
+        for body in ([], 'x', {'image': 5}, {'image': '%%%'}, {'image': ''}):
+            self.assertIn(self.call('POST', '/v1/sanitize', body)[0], (400, 422))
+        for length in ('-1', '1e9', '99999999999999999999', 'x'):
+            connection = http.client.HTTPConnection('127.0.0.1', 8097, timeout=10)
+            connection.request('POST', '/v1/sanitize', b'', {'Authorization': 'Bearer ' + 't' * 40, 'Content-Length': length})
+            self.assertEqual(connection.getresponse().status, 413)
+        self.assertEqual(self.call('GET', '/health')[0], 200)
 
     def test_jobs_run_in_a_limited_process(self):
         status, answer = self.call('POST', '/v1/sanitize', {'image': b64(A2)})

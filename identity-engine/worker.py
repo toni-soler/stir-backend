@@ -6,11 +6,20 @@ Nothing is written to disk by this code and nothing about the content is ever lo
 exist only inside this process: what leaves it is a similarity number, never an embedding.
 """
 import base64
+import ctypes
 import json
 import os
 import re
 import subprocess
 import sys
+
+
+
+def unreadable():
+    """No core dump, and no other process of this user may read this one's memory: another job may hold somebody else's face."""
+    if ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
+        raise SystemExit('prctl failed')
+
 
 MAX_PIXELS = 40_000_000
 os.environ['OPENCV_IO_MAX_IMAGE_PIXELS'] = str(MAX_PIXELS)
@@ -31,6 +40,9 @@ class Refused(Exception):
 
 def decode(b64):
     raw = base64.b64decode(b64, validate=True)
+    # OpenCV would try any of its dozen decoders; only two are ever meant to run.
+    if not raw.startswith((b'\xff\xd8\xff', b'\x89PNG\r\n\x1a\n')):
+        raise Refused('IMAGE_UNREADABLE')
     image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)  # applies EXIF orientation, drops the metadata
     if image is None:
         raise Refused('IMAGE_UNREADABLE')
@@ -174,6 +186,7 @@ def check(job):
 
 
 def main():
+    unreadable()
     job = json.load(sys.stdin)
     try:
         answer = {'ok': True, **{'sanitize': sanitize, 'analyze': analyze, 'check': check}[job['op']](job)}

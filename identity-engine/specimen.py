@@ -83,11 +83,24 @@ def turned(face, towards):
     return cv2.remap(face, (source - towards * 0.5 * eyes * nose).astype(np.float32), ys, cv2.INTER_LINEAR)
 
 
+def retake():
+    """`python specimen.py --retake`: for each base64 JPEG on a line of stdin, the same scene shot again. Other pixels, as from a
+    camera: other bytes around the same pixels would be, and are, recognised as the same picture."""
+    import base64
+    import sys
+    for line in sys.stdin:
+        image = cv2.imdecode(np.frombuffer(base64.b64decode(line), np.uint8), cv2.IMREAD_COLOR).astype(np.float32)
+        image = np.clip(image + np.random.normal(0, 2, image.shape), 0, 255).astype(np.uint8)
+        print(base64.b64encode(cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes()).decode(), flush=True)
+
+
 def main():
     """Specimens for stir-main/scripts/identity_e2e.py as JSON on stdout: `python specimen.py <dni number>...`."""
     import base64
     import json
     import sys
+    if sys.argv[1:] == ['--retake']:
+        return retake()
     read = lambda name: cv2.resize(cv2.imread(f'/app/faces/{name}.jpg'), None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
     first, second, other = read('a1'), read('a2'), read('b')
     encode = lambda image: base64.b64encode(cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes()).decode()
